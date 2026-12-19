@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.2.1
-// @description  IDM-style player-anchored button, YouTube thumbnail hover button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
+// @version      2.3.0
+// @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @match        *://*/*
@@ -25,8 +25,20 @@
     return /^(?:www\.|m\.)?youtube\.com$/i.test(hostname);
   }
 
+  function isTwitchHost(hostname) {
+    return /^(?:www\.|m\.|clips\.)?twitch\.tv$/i.test(hostname);
+  }
+
+  function isKickHost(hostname) {
+    return /^(?:www\.|m\.)?kick\.com$/i.test(hostname);
+  }
+
+  function isThumbSupportedHost(hostname) {
+    return isYouTubeHost(hostname) || isTwitchHost(hostname) || isKickHost(hostname);
+  }
+
   function isNativeExtractorHost(hostname) {
-    return /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv)$/i.test(hostname);
+    return /^(?:www\.|m\.|clips\.)?(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com)$/i.test(hostname);
   }
 
   const MEDIA_URL_RE = /\.(?:m3u8|mpd|mp4|webm)(?:$|[?#&])/i;
@@ -358,24 +370,78 @@
     thumbHideTimer = setTimeout(() => hideThumbButton(), 180);
   }
 
-  function findYouTubeThumbnail(target) {
-    if (!isYouTubeHost(window.location.hostname)) return null;
+  const TWITCH_RESERVED = new Set([
+    "directory", "following", "browse", "downloads", "jobs", "p", "u",
+    "settings", "subscriptions", "inventory", "wallet", "drops", "search",
+    "turbo", "login", "signup", "moderator", "popout", "messages", "friends",
+  ]);
+  const KICK_RESERVED = new Set([
+    "browse", "categories", "following", "search", "settings", "dashboard",
+    "terms-of-service", "privacy-policy", "community-guidelines", "dmca-policy",
+    "help", "about", "auth", "login", "register", "transactions", "subscriptions", "profile",
+  ]);
+
+  function findThumbnailMatch(target) {
     if (!target || !target.closest) return null;
-    if (target.closest("#movie_player, ytd-reel-video-renderer #player-container")) return null;
+    const host = window.location.hostname;
 
-    const link = target.closest('a[href*="/watch?v="], a[href*="/shorts/"]');
-    if (!link) return null;
+    if (isYouTubeHost(host)) {
+      if (target.closest("#movie_player, ytd-reel-video-renderer #player-container")) return null;
+      const link = target.closest('a[href*="/watch?v="], a[href*="/shorts/"]');
+      if (!link) return null;
+      const isThumb =
+        link.id === "thumbnail" ||
+        Boolean(link.closest("ytd-thumbnail, ytd-video-preview, ytd-playlist-thumbnail, yt-thumbnail-view-model, ytm-shorts-lockup-view-model")) ||
+        Boolean(link.querySelector("img, yt-image, yt-thumbnail-view-model, ytd-moving-thumbnail-renderer"));
+      if (!isThumb) return null;
+      const r = link.getBoundingClientRect();
+      if (r.width < 110 || r.height < 60 || r.bottom < 0 || r.top > window.innerHeight) return null;
+      return { el: link, url: link.href, rect: r };
+    }
 
-    const isThumb =
-      link.id === "thumbnail" ||
-      Boolean(link.closest("ytd-thumbnail, ytd-video-preview, ytd-playlist-thumbnail, yt-thumbnail-view-model, ytm-shorts-lockup-view-model")) ||
-      Boolean(link.querySelector("img, yt-image, yt-thumbnail-view-model, ytd-moving-thumbnail-renderer"));
-    if (!isThumb) return null;
+    if (isTwitchHost(host)) {
+      if (target.closest('.video-player, [data-a-target="video-player"]')) return null;
+      const link = target.closest("a[href]");
+      if (!link || !/^https?:\/\//i.test(link.href)) return null;
+      let u;
+      try { u = new URL(link.href); } catch (_) { return null; }
+      if (!isTwitchHost(u.hostname)) return null;
+      const segs = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (segs.length === 0) return null;
+      const isVodOrClip = segs[0] === "videos" || segs[1] === "clip" || u.hostname.startsWith("clips.");
+      const isLiveChannel = segs.length === 1 && !TWITCH_RESERVED.has(segs[0].toLowerCase());
+      if (!isVodOrClip && !isLiveChannel) return null;
+      const isThumb =
+        link.getAttribute("data-a-target") === "preview-card-image-link" ||
+        Boolean(link.querySelector("img, video, .tw-aspect, .tw-image"));
+      if (!isThumb) return null;
+      const r = link.getBoundingClientRect();
+      if (r.width < 110 || r.height < 60 || r.bottom < 0 || r.top > window.innerHeight) return null;
+      return { el: link, url: link.href, rect: r };
+    }
 
-    const r = link.getBoundingClientRect();
-    if (r.width < 110 || r.height < 60) return null;
-    if (r.bottom < 0 || r.top > window.innerHeight) return null;
-    return { el: link, url: link.href, rect: r };
+    if (isKickHost(host)) {
+      if (target.closest('#video-holder, .video-js, [data-testid="video-player"]')) return null;
+      const link = target.closest("a[href]");
+      if (!link || !/^https?:\/\//i.test(link.href)) return null;
+      let u;
+      try { u = new URL(link.href); } catch (_) { return null; }
+      if (!isKickHost(u.hostname)) return null;
+      const segs = u.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (segs.length === 0) return null;
+      const first = segs[0].toLowerCase();
+      if (KICK_RESERVED.has(first)) return null;
+      const isVodOrClip = segs[1] === "videos" || segs[1] === "clips";
+      const isLiveChannel = segs.length === 1;
+      if (!isVodOrClip && !isLiveChannel) return null;
+      const isThumb = Boolean(link.querySelector("img, video"));
+      if (!isThumb) return null;
+      const r = link.getBoundingClientRect();
+      if (r.width < 110 || r.height < 60 || r.bottom < 0 || r.top > window.innerHeight) return null;
+      return { el: link, url: link.href, rect: r };
+    }
+
+    return null;
   }
 
   function showThumbButtonFor(match) {
@@ -407,30 +473,32 @@
       const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
       hoveredLink = a && /^https?:\/\//i.test(a.href) ? a.href : null;
 
-      if (isYouTubeHost(window.location.hostname)) {
+      if (isThumbSupportedHost(window.location.hostname)) {
         if (e.target && e.target.closest && e.target.closest("#mpv-thumb-btn")) {
           clearTimeout(thumbHideTimer);
           return;
         }
 
-        // Keep button visible when YouTube mounts its floating hover preview overlay
-        const preview = e.target && e.target.closest
-          ? e.target.closest("ytd-video-preview, #video-preview, #inline-preview-player")
-          : null;
-        if (preview) {
-          clearTimeout(thumbHideTimer);
-          const previewLink = preview.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
-          const url = (previewLink && previewLink.href) || activeThumbUrl;
-          if (url) {
-            const r = preview.getBoundingClientRect();
-            if (r.width >= 110 && r.height >= 60) {
-              showThumbButtonFor({ el: preview, url, rect: r });
+        if (isYouTubeHost(window.location.hostname)) {
+          // Keep button visible when YouTube mounts its floating hover preview overlay
+          const preview = e.target && e.target.closest
+            ? e.target.closest("ytd-video-preview, #video-preview, #inline-preview-player")
+            : null;
+          if (preview) {
+            clearTimeout(thumbHideTimer);
+            const previewLink = preview.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
+            const url = (previewLink && previewLink.href) || activeThumbUrl;
+            if (url) {
+              const r = preview.getBoundingClientRect();
+              if (r.width >= 110 && r.height >= 60) {
+                showThumbButtonFor({ el: preview, url, rect: r });
+              }
             }
+            return;
           }
-          return;
         }
 
-        const match = findYouTubeThumbnail(e.target);
+        const match = findThumbnailMatch(e.target);
         if (match) {
           showThumbButtonFor(match);
         } else if (activeThumbEl) {
@@ -482,11 +550,16 @@
   function isSupportedNativePage() {
     const h = window.location.hostname;
     const p = window.location.pathname;
-    if (/^(www\.|m\.)?youtube\.com$/.test(h)) {
+    if (isYouTubeHost(h)) {
       return p === "/watch" || p.startsWith("/shorts/") || p.startsWith("/live/");
     }
-    if (/^(www\.|m\.)?twitch\.tv$/.test(h)) {
-      return p.length > 1 && !p.startsWith("/directory");
+    if (isTwitchHost(h)) {
+      const first = p.replace(/^\/+/, "").split("/")[0]?.toLowerCase() || "";
+      return Boolean(first) && !TWITCH_RESERVED.has(first);
+    }
+    if (isKickHost(h)) {
+      const first = p.replace(/^\/+/, "").split("/")[0]?.toLowerCase() || "";
+      return Boolean(first) && !KICK_RESERVED.has(first);
     }
     return false;
   }

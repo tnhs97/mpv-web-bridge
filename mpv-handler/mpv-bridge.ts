@@ -49,10 +49,22 @@ const RESERVED_TWITCH = new Set([
   "turbo", "login", "signup", "moderator", "popout",
 ]);
 
+const RESERVED_KICK = new Set([
+  "browse", "categories", "following", "search", "settings", "dashboard",
+  "terms-of-service", "privacy-policy", "community-guidelines", "dmca-policy",
+  "help", "about", "auth", "login", "register", "transactions", "subscriptions", "profile",
+]);
+
 function isTwitchLiveUrl(url: string): boolean {
   const m = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([A-Za-z0-9_]+)\/?(?:\?.*)?$/i);
   if (!m) return false;
   return !RESERVED_TWITCH.has(m[1].toLowerCase());
+}
+
+function isKickLiveUrl(url: string): boolean {
+  const m = url.match(/^https?:\/\/(?:www\.|m\.)?kick\.com\/([A-Za-z0-9_-]+)\/?(?:\?.*)?$/i);
+  if (!m) return false;
+  return !RESERVED_KICK.has(m[1].toLowerCase());
 }
 
 async function hasStreamlink(): Promise<boolean> {
@@ -109,10 +121,15 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       typeof payload.ua === "string" ? payload.ua.replace(/[\r\n]/g, "").trim() : "";
 
     try {
-      if (isTwitchLiveUrl(url) && (await hasStreamlink())) {
+      const isTwitchLive = isTwitchLiveUrl(url);
+      const isKickLive = !isTwitchLive && isKickLiveUrl(url);
+      if ((isTwitchLive || isKickLive) && (await hasStreamlink())) {
+        const slArgs = ["--player", mpvExe];
+        if (isTwitchLive) slArgs.push("--twitch-low-latency");
+        slArgs.push(url, "best");
         logLine(`Launching streamlink for ${url}`);
         const child = new Deno.Command("streamlink", {
-          args: ["--player", mpvExe, "--twitch-low-latency", url, "best"],
+          args: slArgs,
           cwd: mpvDir,
           stdout: "null",
           stderr: "null",
