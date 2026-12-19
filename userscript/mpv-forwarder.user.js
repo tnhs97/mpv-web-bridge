@@ -1,0 +1,490 @@
+// ==UserScript==
+// @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
+// @namespace    local.mpv.forwarder
+// @version      2.0.0
+// @description  IDM-style player-anchored button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
+// @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
+// @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
+// @match        *://*/*
+// @grant        GM_registerMenuCommand
+// @grant        GM_addStyle
+// @grant        GM_xmlhttpRequest
+// @connect      127.0.0.1
+// @run-at       document-start
+// ==/UserScript==
+
+(function () {
+  "use strict";
+
+  const BRIDGE_URL = "http://127.0.0.1:47832/play";
+  const HOTKEY = { altKey: true, ctrlKey: false, shiftKey: false, key: "m" }; // Alt+M
+  const MSG_TYPE = "MPV_FORWARDER_STREAM_FOUND";
+  const IS_TOP = window.self === window.top;
+
+  function isNativeExtractorHost(hostname) {
+    return /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv)$/i.test(hostname);
+  }
+
+  const MEDIA_URL_RE = /\.(?:m3u8|mpd|mp4|webm)(?:$|[?#&])/i;
+  const MASTER_HLS_RE = /(?:master|playlist|index)[^/]*\.m3u8/i;
+  const IGNORE_URL_RE = /(?:doubleclick\.net|googlesyndication\.com|google-analytics\.com|\/ads?\/|preview\.mp4|thumb)/i;
+
+  function classifyMedia(url) {
+    if (!url || !/^https?:\/\//i.test(url)) return null;
+    if (IGNORE_URL_RE.test(url)) return null;
+    if (!MEDIA_URL_RE.test(url)) return null;
+    const lower = url.toLowerCase();
+    if (lower.includes(".m3u8")) return { kind: "HLS", priority: MASTER_HLS_RE.test(url) ? 3 : 2 };
+    if (lower.includes(".mpd")) return { kind: "DASH", priority: 2 };
+    return { kind: "MP4", priority: 1 };
+  }
+
+  // 1. Stream sniffer (runs in both top page and cross-origin embed iframes)
+  if (!isNativeExtractorHost(window.location.hostname)) {
+    const reported = new Set();
+
+    function reportStream(url) {
+      const info = classifyMedia(url);
+      if (!info || reported.has(url)) return;
+      reported.add(url);
+
+      const payload = {
+        type: MSG_TYPE,
+        url,
+        kind: info.kind,
+        priority: info.priority,
+        referer: window.location.href,
+        ua: navigator.userAgent,
+        frameOrigin: window.location.origin,
+      };
+
+      if (IS_TOP) {
+        window.dispatchEvent(new CustomEvent(MSG_TYPE, { detail: payload }));
+      } else {
+        try {
+          window.top.postMessage(payload, "*");
+        } catch (_) {}
+      }
+    }
+
+    if (typeof PerformanceObserver === "function") {
+      try {
+        const po = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (entry && entry.name) reportStream(entry.name);
+          }
+        });
+        po.observe({ type: "resource", buffered: true });
+      } catch (_) {}
+    }
+
+    function scanVideoTags() {
+      document.querySelectorAll("video, video source").forEach((el) => {
+        const src = el.currentSrc || el.src || el.getAttribute("src");
+        if (src && !src.startsWith("blob:")) reportStream(src);
+      });
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      scanVideoTags();
+      const mo = new MutationObserver(scanVideoTags);
+      mo.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["src"],
+      });
+    });
+  }
+
+  if (!IS_TOP) return;
+
+  // 2. Top window UI (IDM-style anchored pill + spinner) & localhost bridge
+  let hoveredLink = null;
+  let detectedStream = null;
+  let sourceIframeEl = null;
+  let btnState = "idle"; // "idle" | "launching" | "sent" | "error"
+  let stateResetTimer = null;
+
+  function showToast(text, isError = false) {
+    let el = document.getElementById("mpv-forwarder-toast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "mpv-forwarder-toast";
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.classList.toggle("is-error", isError);
+    el.classList.add("show");
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => el.classList.remove("show"), isError ? 4000 : 2400);
+  }
+
+  function pausePageVideos() {
+    document.querySelectorAll("video").forEach((v) => {
+      try {
+        if (!v.paused) v.pause();
+      } catch (_) {}
+    });
+  }
+
+  function setButtonState(newState) {
+    btnState = newState;
+    renderButtonContent();
+    positionButton();
+  }
+
+  function sendToMpv(target) {
+    const isObj = typeof target === "object" && target !== null;
+    const url = isObj ? target.url : target;
+    if (!url || !/^https?:\/\//i.test(url)) return;
+
+    pausePageVideos();
+    clearTimeout(stateResetTimer);
+    setButtonState("launching");
+
+    const body = {
+      url,
+      referer: isObj && target.referer ? target.referer : "",
+      ua: isObj && target.ua ? target.ua : "",
+    };
+
+    const label = isObj && target.kind ? `[${target.kind}] ` : "";
+    const shortUrl = url.length > 54 ? url.slice(0, 51) + "..." : url;
+
+    GM_xmlhttpRequest({
+      method: "POST",
+      url: BRIDGE_URL,
+      headers: {
+        "Content-Type": "application/json",
+        "X-MPV-Bridge": "1",
+      },
+      data: JSON.stringify(body),
+      timeout: 5000,
+      onload(res) {
+        if (res.status >= 200 && res.status < 300) {
+          setButtonState("sent");
+          showToast(`Launched mpv ${label}${shortUrl}`);
+          stateResetTimer = setTimeout(() => setButtonState("idle"), 2000);
+        } else {
+          setButtonState("error");
+          showToast(`mpv bridge error (HTTP ${res.status})`, true);
+          stateResetTimer = setTimeout(() => setButtonState("idle"), 3000);
+        }
+      },
+      onerror() {
+        setButtonState("error");
+        showToast("mpv bridge offline — run mpv-handler\\start-bridge.vbs", true);
+        stateResetTimer = setTimeout(() => setButtonState("idle"), 3500);
+      },
+      ontimeout() {
+        setButtonState("error");
+        showToast("mpv bridge timed out on 127.0.0.1:47832", true);
+        stateResetTimer = setTimeout(() => setButtonState("idle"), 3500);
+      },
+    });
+  }
+
+  function findIframeByWindow(win) {
+    if (!win) return null;
+    for (const iframe of document.querySelectorAll("iframe")) {
+      try {
+        if (iframe.contentWindow === win) return iframe;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function handleIncomingStream(data, sourceWindow) {
+    if (!data || !data.url) return;
+    if (
+      !detectedStream ||
+      detectedStream.frameOrigin !== data.frameOrigin ||
+      data.priority >= detectedStream.priority
+    ) {
+      detectedStream = data;
+      const matched = findIframeByWindow(sourceWindow);
+      if (matched) sourceIframeEl = matched;
+      ensureFloatingButton();
+      positionButton();
+    }
+  }
+
+  window.addEventListener("message", (e) => {
+    if (e.data && e.data.type === MSG_TYPE) {
+      handleIncomingStream(e.data, e.source);
+    }
+  });
+  window.addEventListener(MSG_TYPE, (e) => handleIncomingStream(e.detail, null));
+
+  document.addEventListener(
+    "mouseover",
+    (e) => {
+      const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      hoveredLink = a && /^https?:\/\//i.test(a.href) ? a.href : null;
+    },
+    true
+  );
+
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || e.target?.isContentEditable) return;
+
+    if (
+      e.altKey === HOTKEY.altKey &&
+      e.ctrlKey === HOTKEY.ctrlKey &&
+      e.shiftKey === HOTKEY.shiftKey &&
+      e.key.toLowerCase() === HOTKEY.key
+    ) {
+      e.preventDefault();
+      if (hoveredLink) {
+        sendToMpv(hoveredLink);
+      } else if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
+        sendToMpv(detectedStream);
+      } else {
+        sendToMpv(window.location.href);
+      }
+    }
+  });
+
+  if (typeof GM_registerMenuCommand === "function") {
+    GM_registerMenuCommand("Play detected stream / page in mpv", () => {
+      if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
+        sendToMpv(detectedStream);
+      } else {
+        sendToMpv(window.location.href);
+      }
+    });
+  }
+
+  function isSupportedNativePage() {
+    const h = window.location.hostname;
+    const p = window.location.pathname;
+    if (/^(www\.|m\.)?youtube\.com$/.test(h)) {
+      return p === "/watch" || p.startsWith("/shorts/") || p.startsWith("/live/");
+    }
+    if (/^(www\.|m\.)?twitch\.tv$/.test(h)) {
+      return p.length > 1 && !p.startsWith("/directory");
+    }
+    return false;
+  }
+
+  function findPlayerAnchor() {
+    if (sourceIframeEl && document.contains(sourceIframeEl)) {
+      const r = sourceIframeEl.getBoundingClientRect();
+      if (r.width >= 200 && r.height >= 120) return sourceIframeEl;
+    }
+
+    const nativeEl = document.querySelector("#movie_player, .video-player__container, .video-player");
+    if (nativeEl) {
+      const r = nativeEl.getBoundingClientRect();
+      if (r.width >= 200 && r.height >= 120) return nativeEl;
+    }
+
+    let best = null;
+    let bestArea = 0;
+    for (const el of document.querySelectorAll("video, iframe")) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 240 || r.height < 140) continue;
+      if (r.bottom < 0 || r.top > window.innerHeight) continue;
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function renderButtonContent() {
+    const btn = document.getElementById("mpv-forwarder-btn");
+    if (!btn) return;
+    const useSniffed = Boolean(detectedStream && !isNativeExtractorHost(window.location.hostname));
+
+    btn.classList.toggle("is-launching", btnState === "launching");
+    btn.classList.toggle("is-sent", btnState === "sent");
+    btn.classList.toggle("is-error", btnState === "error");
+
+    if (btnState === "launching") {
+      btn.innerHTML = `<span class="mpv-spin"></span><span>Launching mpv...</span>`;
+    } else if (btnState === "sent") {
+      btn.innerHTML = `<span>✓ Launched</span>`;
+    } else if (btnState === "error") {
+      btn.innerHTML = `<span>✗ Bridge offline</span>`;
+    } else {
+      const suffix = useSniffed ? ` (${detectedStream.kind})` : "";
+      btn.innerHTML = `<span class="mpv-dot"></span><span>▶ mpv${suffix}</span>`;
+    }
+
+    btn.title = useSniffed
+      ? `Open detected ${detectedStream.kind} stream in mpv (Alt+M)\n${detectedStream.url}`
+      : "Open current video/stream in mpv (Alt+M)";
+  }
+
+  function positionButton() {
+    const btn = document.getElementById("mpv-forwarder-btn");
+    if (!btn || btn.style.display === "none") return;
+
+    const anchor = findPlayerAnchor();
+    if (!anchor) {
+      btn.style.top = "";
+      btn.style.left = "";
+      btn.style.right = "18px";
+      btn.style.bottom = "18px";
+      return;
+    }
+
+    const rect = anchor.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const btnW = btnRect.width || 110;
+    const btnH = btnRect.height || 30;
+    const margin = 8;
+
+    let top = rect.bottom + 6;
+    if (top + btnH + margin > window.innerHeight) {
+      top = rect.top - btnH - 6;
+    }
+    if (top < margin) {
+      top = Math.min(rect.bottom - btnH - 12, window.innerHeight - btnH - margin);
+    }
+
+    let left = rect.right - btnW;
+    left = Math.max(margin, Math.min(left, window.innerWidth - btnW - margin));
+
+    btn.style.right = "auto";
+    btn.style.bottom = "auto";
+    btn.style.top = `${Math.round(top)}px`;
+    btn.style.left = `${Math.round(left)}px`;
+  }
+
+  function ensureFloatingButton() {
+    if (!document.body) return;
+    let btn = document.getElementById("mpv-forwarder-btn");
+    const useSniffed = Boolean(detectedStream && !isNativeExtractorHost(window.location.hostname));
+    const shouldShow = isSupportedNativePage() || useSniffed;
+
+    if (shouldShow) {
+      if (!btn) {
+        btn = document.createElement("button");
+        btn.id = "mpv-forwarder-btn";
+        btn.type = "button";
+        btn.addEventListener("click", () => {
+          if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
+            sendToMpv(detectedStream);
+          } else {
+            sendToMpv(window.location.href);
+          }
+        });
+        document.body.appendChild(btn);
+      }
+      btn.style.display = "inline-flex";
+      renderButtonContent();
+      positionButton();
+    } else if (btn) {
+      btn.style.display = "none";
+    }
+  }
+
+  if (typeof GM_addStyle === "function") {
+    GM_addStyle(`
+      #mpv-forwarder-btn {
+        position: fixed;
+        z-index: 2147483646;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 12px;
+        border: 1px solid rgba(255,255,255,0.2);
+        border-radius: 999px;
+        background: rgba(20, 20, 26, 0.9);
+        color: #f4f4f5;
+        font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+        cursor: pointer;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+        backdrop-filter: blur(6px);
+        opacity: 0.88;
+        transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+      }
+      #mpv-forwarder-btn:hover {
+        opacity: 1;
+        border-color: rgba(168, 85, 247, 0.75);
+      }
+      #mpv-forwarder-btn.is-launching {
+        background: rgba(88, 28, 135, 0.92);
+        border-color: rgba(192, 132, 252, 0.8);
+        opacity: 1;
+      }
+      #mpv-forwarder-btn.is-sent {
+        background: rgba(21, 128, 61, 0.92);
+        border-color: rgba(134, 239, 172, 0.75);
+        opacity: 1;
+      }
+      #mpv-forwarder-btn.is-error {
+        background: rgba(185, 28, 28, 0.92);
+        border-color: rgba(252, 165, 165, 0.75);
+        opacity: 1;
+      }
+      #mpv-forwarder-btn .mpv-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #22c55e;
+        box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+        flex-shrink: 0;
+      }
+      #mpv-forwarder-btn .mpv-spin {
+        width: 11px;
+        height: 11px;
+        border: 2px solid rgba(255,255,255,0.3);
+        border-top-color: #fff;
+        border-radius: 50%;
+        animation: mpvSpin 0.7s linear infinite;
+        flex-shrink: 0;
+      }
+      @keyframes mpvSpin {
+        to { transform: rotate(360deg); }
+      }
+      #mpv-forwarder-toast {
+        position: fixed;
+        right: 18px;
+        bottom: 18px;
+        z-index: 2147483647;
+        max-width: 400px;
+        padding: 8px 12px;
+        border-radius: 8px;
+        background: rgba(20, 20, 26, 0.94);
+        color: #fff;
+        font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.18s ease;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #mpv-forwarder-toast.is-error {
+        background: rgba(153, 27, 27, 0.95);
+      }
+      #mpv-forwarder-toast.show {
+        opacity: 1;
+      }
+    `);
+  }
+
+  window.addEventListener("scroll", positionButton, { passive: true });
+  window.addEventListener("resize", positionButton, { passive: true });
+
+  let lastHref = window.location.href;
+  window.addEventListener("DOMContentLoaded", ensureFloatingButton);
+  setInterval(() => {
+    if (window.location.href !== lastHref) {
+      lastHref = window.location.href;
+      detectedStream = null;
+      sourceIframeEl = null;
+      ensureFloatingButton();
+    } else {
+      positionButton();
+    }
+  }, 800);
+})();
