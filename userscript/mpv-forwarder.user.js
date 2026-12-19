@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.2.0
+// @version      2.2.1
 // @description  IDM-style player-anchored button, YouTube thumbnail hover button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -392,6 +392,15 @@
     btn.style.display = "inline-flex";
   }
 
+  function isPointInRect(x, y, rect, pad = 6) {
+    return (
+      x >= rect.left - pad &&
+      x <= rect.right + pad &&
+      y >= rect.top - pad &&
+      y <= rect.bottom + pad
+    );
+  }
+
   document.addEventListener(
     "mouseover",
     (e) => {
@@ -403,11 +412,34 @@
           clearTimeout(thumbHideTimer);
           return;
         }
+
+        // Keep button visible when YouTube mounts its floating hover preview overlay
+        const preview = e.target && e.target.closest
+          ? e.target.closest("ytd-video-preview, #video-preview, #inline-preview-player")
+          : null;
+        if (preview) {
+          clearTimeout(thumbHideTimer);
+          const previewLink = preview.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
+          const url = (previewLink && previewLink.href) || activeThumbUrl;
+          if (url) {
+            const r = preview.getBoundingClientRect();
+            if (r.width >= 110 && r.height >= 60) {
+              showThumbButtonFor({ el: preview, url, rect: r });
+            }
+          }
+          return;
+        }
+
         const match = findYouTubeThumbnail(e.target);
         if (match) {
           showThumbButtonFor(match);
-        } else if (activeThumbEl && !activeThumbEl.contains(e.target)) {
-          scheduleHideThumbButton();
+        } else if (activeThumbEl) {
+          const r = activeThumbEl.getBoundingClientRect();
+          if (isPointInRect(e.clientX, e.clientY, r, 6)) {
+            clearTimeout(thumbHideTimer);
+          } else if (!activeThumbEl.contains(e.target)) {
+            scheduleHideThumbButton();
+          }
         }
       }
     },
