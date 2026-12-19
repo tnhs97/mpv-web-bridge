@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.1.0
+// @version      2.1.1
 // @description  IDM-style player-anchored button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -350,6 +350,19 @@
     return best;
   }
 
+  function setButtonNodes(btn, iconClass, labelText) {
+    const nodes = [];
+    if (iconClass) {
+      const icon = document.createElement("span");
+      icon.className = iconClass;
+      nodes.push(icon);
+    }
+    const label = document.createElement("span");
+    label.textContent = labelText;
+    nodes.push(label);
+    btn.replaceChildren(...nodes);
+  }
+
   function renderButtonContent() {
     const btn = document.getElementById("mpv-forwarder-btn");
     if (!btn) return;
@@ -361,17 +374,17 @@
     btn.classList.toggle("is-error", btnState === "error");
 
     if (btnState === "detecting") {
-      btn.innerHTML = `<span class="mpv-spin"></span><span>Detecting stream...</span>`;
+      setButtonNodes(btn, "mpv-spin", "Detecting stream...");
       btn.title = "New server loaded — click Play inside the player so the stream URL is captured";
     } else if (btnState === "launching") {
-      btn.innerHTML = `<span class="mpv-spin"></span><span>Launching mpv...</span>`;
+      setButtonNodes(btn, "mpv-spin", "Launching mpv...");
     } else if (btnState === "sent") {
-      btn.innerHTML = `<span>✓ Launched</span>`;
+      setButtonNodes(btn, null, "✓ Launched");
     } else if (btnState === "error") {
-      btn.innerHTML = `<span>✗ Launch failed</span>`;
+      setButtonNodes(btn, null, "✗ Launch failed");
     } else {
       const suffix = useSniffed ? ` (${detectedStream.kind})` : "";
-      btn.innerHTML = `<span class="mpv-dot"></span><span>▶ mpv${suffix}</span>`;
+      setButtonNodes(btn, "mpv-dot", `▶ mpv${suffix}`);
       btn.title = useSniffed
         ? `Open detected ${detectedStream.kind} stream in mpv (Alt+M)\n${detectedStream.url}`
         : "Open current video/stream in mpv (Alt+M)";
