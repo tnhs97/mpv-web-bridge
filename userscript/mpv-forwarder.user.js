@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.1.1
-// @description  IDM-style player-anchored button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
+// @version      2.2.0
+// @description  IDM-style player-anchored button, YouTube thumbnail hover button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @match        *://*/*
@@ -20,6 +20,10 @@
   const HOTKEY = { altKey: true, ctrlKey: false, shiftKey: false, key: "m" }; // Alt+M
   const MSG_TYPE = "MPV_FORWARDER_STREAM_FOUND";
   const IS_TOP = window.self === window.top;
+
+  function isYouTubeHost(hostname) {
+    return /^(?:www\.|m\.)?youtube\.com$/i.test(hostname);
+  }
 
   function isNativeExtractorHost(hostname) {
     return /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be|twitch\.tv)$/i.test(hostname);
@@ -107,6 +111,10 @@
   let trackedPlayerSrc = "";
   let btnState = "idle"; // "idle" | "detecting" | "launching" | "sent" | "error"
   let stateResetTimer = null;
+  let activeThumbEl = null;
+  let activeThumbUrl = "";
+  let thumbHideTimer = null;
+  let thumbResetTimer = null;
 
   function showToast(text, isError = false) {
     let el = document.getElementById("mpv-forwarder-toast");
@@ -135,7 +143,7 @@
     ensureFloatingButton();
   }
 
-  function sendToMpv(target) {
+  function sendToMpv(target, options = {}) {
     if (typeof GM_xmlhttpRequest !== "function") {
       setButtonState("error");
       showToast("GM_xmlhttpRequest missing — check @grant headers in userscript", true);
@@ -145,9 +153,13 @@
     const url = isObj ? target.url : target;
     if (!url || !/^https?:\/\//i.test(url)) return;
 
-    pausePageVideos();
-    clearTimeout(stateResetTimer);
-    setButtonState("launching");
+    if (!options.skipPause) {
+      pausePageVideos();
+    }
+    if (!options.fromThumb) {
+      clearTimeout(stateResetTimer);
+      setButtonState("launching");
+    }
 
     const body = {
       url,
@@ -173,25 +185,37 @@
           parsed = JSON.parse(res.responseText || "{}");
         } catch (_) {}
         if (res.status >= 200 && res.status < 300 && (!parsed || parsed.ok !== false)) {
-          setButtonState("sent");
+          if (!options.fromThumb) {
+            setButtonState("sent");
+            stateResetTimer = setTimeout(() => setButtonState("idle"), 2000);
+          }
           showToast(`Launched mpv ${label}${shortUrl}`);
-          stateResetTimer = setTimeout(() => setButtonState("idle"), 2000);
+          if (typeof options.onSuccess === "function") options.onSuccess();
         } else {
           const detail = (parsed && parsed.error) || `HTTP ${res.status}`;
-          setButtonState("error");
+          if (!options.fromThumb) {
+            setButtonState("error");
+            stateResetTimer = setTimeout(() => setButtonState("idle"), 4000);
+          }
           showToast(`mpv bridge error: ${detail}`, true);
-          stateResetTimer = setTimeout(() => setButtonState("idle"), 4000);
+          if (typeof options.onError === "function") options.onError();
         }
       },
       onerror() {
-        setButtonState("error");
+        if (!options.fromThumb) {
+          setButtonState("error");
+          stateResetTimer = setTimeout(() => setButtonState("idle"), 4000);
+        }
         showToast("mpv bridge offline — run mpv-handler\\restart-bridge.bat", true);
-        stateResetTimer = setTimeout(() => setButtonState("idle"), 4000);
+        if (typeof options.onError === "function") options.onError();
       },
       ontimeout() {
-        setButtonState("error");
+        if (!options.fromThumb) {
+          setButtonState("error");
+          stateResetTimer = setTimeout(() => setButtonState("idle"), 3500);
+        }
         showToast("mpv bridge timed out on 127.0.0.1:47832", true);
-        stateResetTimer = setTimeout(() => setButtonState("idle"), 3500);
+        if (typeof options.onError === "function") options.onError();
       },
     });
   }
@@ -269,11 +293,123 @@
   });
   window.addEventListener(MSG_TYPE, (e) => handleIncomingStream(e.detail, null));
 
+  // 3. YouTube thumbnail hover badge (single floating overlay — zero per-card DOM bloat)
+  function ensureThumbButton() {
+    if (!document.body) return null;
+    let btn = document.getElementById("mpv-thumb-btn");
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.id = "mpv-thumb-btn";
+      btn.type = "button";
+      btn.title = "Play this video in mpv";
+      setButtonNodes(btn, null, "▶ mpv");
+
+      btn.addEventListener("mouseenter", () => clearTimeout(thumbHideTimer));
+      btn.addEventListener("mouseleave", () => scheduleHideThumbButton());
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!activeThumbUrl) return;
+
+        clearTimeout(thumbResetTimer);
+        btn.classList.remove("is-sent", "is-error");
+        btn.classList.add("is-launching");
+        setButtonNodes(btn, "mpv-spin", "mpv...");
+
+        sendToMpv(activeThumbUrl, {
+          fromThumb: true,
+          skipPause: true,
+          onSuccess() {
+            btn.classList.remove("is-launching");
+            btn.classList.add("is-sent");
+            setButtonNodes(btn, null, "✓ mpv");
+            thumbResetTimer = setTimeout(() => {
+              btn.classList.remove("is-sent");
+              setButtonNodes(btn, null, "▶ mpv");
+            }, 1600);
+          },
+          onError() {
+            btn.classList.remove("is-launching");
+            btn.classList.add("is-error");
+            setButtonNodes(btn, null, "✗ err");
+            thumbResetTimer = setTimeout(() => {
+              btn.classList.remove("is-error");
+              setButtonNodes(btn, null, "▶ mpv");
+            }, 2000);
+          },
+        });
+      });
+
+      document.body.appendChild(btn);
+    }
+    return btn;
+  }
+
+  function hideThumbButton() {
+    clearTimeout(thumbHideTimer);
+    activeThumbEl = null;
+    activeThumbUrl = "";
+    const btn = document.getElementById("mpv-thumb-btn");
+    if (btn) btn.style.display = "none";
+  }
+
+  function scheduleHideThumbButton() {
+    clearTimeout(thumbHideTimer);
+    thumbHideTimer = setTimeout(() => hideThumbButton(), 180);
+  }
+
+  function findYouTubeThumbnail(target) {
+    if (!isYouTubeHost(window.location.hostname)) return null;
+    if (!target || !target.closest) return null;
+    if (target.closest("#movie_player, ytd-reel-video-renderer #player-container")) return null;
+
+    const link = target.closest('a[href*="/watch?v="], a[href*="/shorts/"]');
+    if (!link) return null;
+
+    const isThumb =
+      link.id === "thumbnail" ||
+      Boolean(link.closest("ytd-thumbnail, ytd-video-preview, ytd-playlist-thumbnail, yt-thumbnail-view-model, ytm-shorts-lockup-view-model")) ||
+      Boolean(link.querySelector("img, yt-image, yt-thumbnail-view-model, ytd-moving-thumbnail-renderer"));
+    if (!isThumb) return null;
+
+    const r = link.getBoundingClientRect();
+    if (r.width < 110 || r.height < 60) return null;
+    if (r.bottom < 0 || r.top > window.innerHeight) return null;
+    return { el: link, url: link.href, rect: r };
+  }
+
+  function showThumbButtonFor(match) {
+    const btn = ensureThumbButton();
+    if (!btn) return;
+    clearTimeout(thumbHideTimer);
+    activeThumbEl = match.el;
+    activeThumbUrl = match.url;
+
+    const top = Math.max(6, Math.min(match.rect.top + 8, window.innerHeight - 34));
+    const left = Math.max(6, Math.min(match.rect.left + 8, window.innerWidth - 90));
+    btn.style.top = `${Math.round(top)}px`;
+    btn.style.left = `${Math.round(left)}px`;
+    btn.style.display = "inline-flex";
+  }
+
   document.addEventListener(
     "mouseover",
     (e) => {
       const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
       hoveredLink = a && /^https?:\/\//i.test(a.href) ? a.href : null;
+
+      if (isYouTubeHost(window.location.hostname)) {
+        if (e.target && e.target.closest && e.target.closest("#mpv-thumb-btn")) {
+          clearTimeout(thumbHideTimer);
+          return;
+        }
+        const match = findYouTubeThumbnail(e.target);
+        if (match) {
+          showThumbButtonFor(match);
+        } else if (activeThumbEl && !activeThumbEl.contains(e.target)) {
+          scheduleHideThumbButton();
+        }
+      }
     },
     true
   );
@@ -488,20 +624,45 @@
         border-color: rgba(253, 224, 71, 0.75);
         opacity: 1;
       }
-      #mpv-forwarder-btn.is-launching {
+      #mpv-forwarder-btn.is-launching,
+      #mpv-thumb-btn.is-launching {
+        background: rgba(88, 28, 135, 0.94);
+        border-color: rgba(192, 132, 252, 0.85);
+        opacity: 1;
+      }
+      #mpv-forwarder-btn.is-sent,
+      #mpv-thumb-btn.is-sent {
+        background: rgba(21, 128, 61, 0.94);
+        border-color: rgba(134, 239, 172, 0.8);
+        opacity: 1;
+      }
+      #mpv-forwarder-btn.is-error,
+      #mpv-thumb-btn.is-error {
+        background: rgba(185, 28, 28, 0.94);
+        border-color: rgba(252, 165, 165, 0.8);
+        opacity: 1;
+      }
+      #mpv-thumb-btn {
+        position: fixed;
+        z-index: 2147483645;
+        display: none;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 9px;
+        border: 1px solid rgba(255,255,255,0.22);
+        border-radius: 6px;
+        background: rgba(18, 18, 24, 0.88);
+        color: #f4f4f5;
+        font: 600 11px/1.2 system-ui, -apple-system, sans-serif;
+        cursor: pointer;
+        box-shadow: 0 3px 10px rgba(0,0,0,0.45);
+        backdrop-filter: blur(4px);
+        transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+      }
+      #mpv-thumb-btn:hover {
         background: rgba(88, 28, 135, 0.92);
-        border-color: rgba(192, 132, 252, 0.8);
-        opacity: 1;
-      }
-      #mpv-forwarder-btn.is-sent {
-        background: rgba(21, 128, 61, 0.92);
-        border-color: rgba(134, 239, 172, 0.75);
-        opacity: 1;
-      }
-      #mpv-forwarder-btn.is-error {
-        background: rgba(185, 28, 28, 0.92);
-        border-color: rgba(252, 165, 165, 0.75);
-        opacity: 1;
+        border-color: rgba(192, 132, 252, 0.85);
+        transform: scale(1.03);
       }
       #mpv-forwarder-btn .mpv-dot {
         width: 7px;
@@ -511,9 +672,10 @@
         box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
         flex-shrink: 0;
       }
-      #mpv-forwarder-btn .mpv-spin {
-        width: 11px;
-        height: 11px;
+      #mpv-forwarder-btn .mpv-spin,
+      #mpv-thumb-btn .mpv-spin {
+        width: 10px;
+        height: 10px;
         border: 2px solid rgba(255,255,255,0.3);
         border-top-color: #fff;
         border-radius: 50%;
@@ -551,8 +713,8 @@
     `);
   }
 
-  window.addEventListener("scroll", positionButton, { passive: true });
-  window.addEventListener("resize", positionButton, { passive: true });
+  window.addEventListener("scroll", () => { positionButton(); hideThumbButton(); }, { passive: true });
+  window.addEventListener("resize", () => { positionButton(); hideThumbButton(); }, { passive: true });
 
   window.addEventListener("DOMContentLoaded", () => {
     ensureFloatingButton();
