@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.0.0
+// @version      2.1.0
 // @description  IDM-style player-anchored button & hotkey to forward YouTube/Twitch/hovered links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -103,7 +103,9 @@
   let hoveredLink = null;
   let detectedStream = null;
   let sourceIframeEl = null;
-  let btnState = "idle"; // "idle" | "launching" | "sent" | "error"
+  let trackedPlayerIframe = null;
+  let trackedPlayerSrc = "";
+  let btnState = "idle"; // "idle" | "detecting" | "launching" | "sent" | "error"
   let stateResetTimer = null;
 
   function showToast(text, isError = false) {
@@ -130,11 +132,15 @@
 
   function setButtonState(newState) {
     btnState = newState;
-    renderButtonContent();
-    positionButton();
+    ensureFloatingButton();
   }
 
   function sendToMpv(target) {
+    if (typeof GM_xmlhttpRequest !== "function") {
+      setButtonState("error");
+      showToast("GM_xmlhttpRequest missing — check @grant headers in userscript", true);
+      return;
+    }
     const isObj = typeof target === "object" && target !== null;
     const url = isObj ? target.url : target;
     if (!url || !/^https?:\/\//i.test(url)) return;
@@ -162,20 +168,25 @@
       data: JSON.stringify(body),
       timeout: 5000,
       onload(res) {
-        if (res.status >= 200 && res.status < 300) {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(res.responseText || "{}");
+        } catch (_) {}
+        if (res.status >= 200 && res.status < 300 && (!parsed || parsed.ok !== false)) {
           setButtonState("sent");
           showToast(`Launched mpv ${label}${shortUrl}`);
           stateResetTimer = setTimeout(() => setButtonState("idle"), 2000);
         } else {
+          const detail = (parsed && parsed.error) || `HTTP ${res.status}`;
           setButtonState("error");
-          showToast(`mpv bridge error (HTTP ${res.status})`, true);
-          stateResetTimer = setTimeout(() => setButtonState("idle"), 3000);
+          showToast(`mpv bridge error: ${detail}`, true);
+          stateResetTimer = setTimeout(() => setButtonState("idle"), 4000);
         }
       },
       onerror() {
         setButtonState("error");
-        showToast("mpv bridge offline — run mpv-handler\\start-bridge.vbs", true);
-        stateResetTimer = setTimeout(() => setButtonState("idle"), 3500);
+        showToast("mpv bridge offline — run mpv-handler\\restart-bridge.bat", true);
+        stateResetTimer = setTimeout(() => setButtonState("idle"), 4000);
       },
       ontimeout() {
         setButtonState("error");
@@ -195,18 +206,59 @@
     return null;
   }
 
+  function findLargestPlayerIframe() {
+    let best = null;
+    let bestArea = 0;
+    for (const el of document.querySelectorAll("iframe")) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 240 || r.height < 140) continue;
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function checkPlayerServerSwitch() {
+    if (isNativeExtractorHost(window.location.hostname)) return;
+    const iframe = findLargestPlayerIframe();
+    if (!iframe) return;
+    const currentSrc = iframe.getAttribute("src") || iframe.src || "";
+    const iframeSwapped = trackedPlayerIframe && trackedPlayerIframe !== iframe;
+    const srcChanged = trackedPlayerIframe === iframe && currentSrc && currentSrc !== trackedPlayerSrc;
+    if (iframeSwapped || srcChanged) {
+      trackedPlayerIframe = iframe;
+      trackedPlayerSrc = currentSrc;
+      sourceIframeEl = iframe;
+      detectedStream = null;
+      clearTimeout(stateResetTimer);
+      setButtonState("detecting");
+      showToast("Server changed — click Play to detect new stream");
+    } else if (!trackedPlayerIframe) {
+      trackedPlayerIframe = iframe;
+      trackedPlayerSrc = currentSrc;
+    }
+  }
+
   function handleIncomingStream(data, sourceWindow) {
     if (!data || !data.url) return;
-    if (
-      !detectedStream ||
-      detectedStream.frameOrigin !== data.frameOrigin ||
-      data.priority >= detectedStream.priority
-    ) {
+    const isNewServer = !detectedStream || detectedStream.frameOrigin !== data.frameOrigin;
+    if (isNewServer || data.priority >= detectedStream.priority) {
       detectedStream = data;
       const matched = findIframeByWindow(sourceWindow);
-      if (matched) sourceIframeEl = matched;
+      if (matched) {
+        sourceIframeEl = matched;
+        trackedPlayerIframe = matched;
+        trackedPlayerSrc = matched.getAttribute("src") || matched.src || "";
+      }
+      clearTimeout(stateResetTimer);
+      btnState = "idle";
       ensureFloatingButton();
-      positionButton();
+      if (isNewServer) {
+        showToast(`Detected ${data.kind} stream — ready for mpv`);
+      }
     }
   }
 
@@ -241,6 +293,8 @@
         sendToMpv(hoveredLink);
       } else if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
         sendToMpv(detectedStream);
+      } else if (btnState === "detecting") {
+        showToast("Click Play inside the video player first to capture the new server URL");
       } else {
         sendToMpv(window.location.href);
       }
@@ -301,24 +355,27 @@
     if (!btn) return;
     const useSniffed = Boolean(detectedStream && !isNativeExtractorHost(window.location.hostname));
 
+    btn.classList.toggle("is-detecting", btnState === "detecting");
     btn.classList.toggle("is-launching", btnState === "launching");
     btn.classList.toggle("is-sent", btnState === "sent");
     btn.classList.toggle("is-error", btnState === "error");
 
-    if (btnState === "launching") {
+    if (btnState === "detecting") {
+      btn.innerHTML = `<span class="mpv-spin"></span><span>Detecting stream...</span>`;
+      btn.title = "New server loaded — click Play inside the player so the stream URL is captured";
+    } else if (btnState === "launching") {
       btn.innerHTML = `<span class="mpv-spin"></span><span>Launching mpv...</span>`;
     } else if (btnState === "sent") {
       btn.innerHTML = `<span>✓ Launched</span>`;
     } else if (btnState === "error") {
-      btn.innerHTML = `<span>✗ Bridge offline</span>`;
+      btn.innerHTML = `<span>✗ Launch failed</span>`;
     } else {
       const suffix = useSniffed ? ` (${detectedStream.kind})` : "";
       btn.innerHTML = `<span class="mpv-dot"></span><span>▶ mpv${suffix}</span>`;
+      btn.title = useSniffed
+        ? `Open detected ${detectedStream.kind} stream in mpv (Alt+M)\n${detectedStream.url}`
+        : "Open current video/stream in mpv (Alt+M)";
     }
-
-    btn.title = useSniffed
-      ? `Open detected ${detectedStream.kind} stream in mpv (Alt+M)\n${detectedStream.url}`
-      : "Open current video/stream in mpv (Alt+M)";
   }
 
   function positionButton() {
@@ -361,7 +418,7 @@
     if (!document.body) return;
     let btn = document.getElementById("mpv-forwarder-btn");
     const useSniffed = Boolean(detectedStream && !isNativeExtractorHost(window.location.hostname));
-    const shouldShow = isSupportedNativePage() || useSniffed;
+    const shouldShow = isSupportedNativePage() || useSniffed || btnState === "detecting";
 
     if (shouldShow) {
       if (!btn) {
@@ -369,6 +426,10 @@
         btn.id = "mpv-forwarder-btn";
         btn.type = "button";
         btn.addEventListener("click", () => {
+          if (btnState === "detecting") {
+            showToast("Click Play inside the video player first so the new stream URL loads");
+            return;
+          }
           if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
             sendToMpv(detectedStream);
           } else {
@@ -408,6 +469,11 @@
       #mpv-forwarder-btn:hover {
         opacity: 1;
         border-color: rgba(168, 85, 247, 0.75);
+      }
+      #mpv-forwarder-btn.is-detecting {
+        background: rgba(161, 98, 7, 0.92);
+        border-color: rgba(253, 224, 71, 0.75);
+        opacity: 1;
       }
       #mpv-forwarder-btn.is-launching {
         background: rgba(88, 28, 135, 0.92);
@@ -475,15 +541,30 @@
   window.addEventListener("scroll", positionButton, { passive: true });
   window.addEventListener("resize", positionButton, { passive: true });
 
+  window.addEventListener("DOMContentLoaded", () => {
+    ensureFloatingButton();
+    checkPlayerServerSwitch();
+    const mo = new MutationObserver(() => checkPlayerServerSwitch());
+    mo.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["src"],
+    });
+  });
+
   let lastHref = window.location.href;
-  window.addEventListener("DOMContentLoaded", ensureFloatingButton);
   setInterval(() => {
     if (window.location.href !== lastHref) {
       lastHref = window.location.href;
       detectedStream = null;
       sourceIframeEl = null;
+      trackedPlayerIframe = null;
+      trackedPlayerSrc = "";
+      btnState = "idle";
       ensureFloatingButton();
     } else {
+      checkPlayerServerSwitch();
       positionButton();
     }
   }, 800);

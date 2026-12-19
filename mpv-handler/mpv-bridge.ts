@@ -4,14 +4,44 @@
 const HOST = "127.0.0.1";
 const PORT = 47832;
 
-// Resolve mpv.exe in parent directory of mpv-handler/
 const scriptUrl = new URL(import.meta.url);
 const scriptDir = decodeURIComponent(scriptUrl.pathname)
   .replace(/^\/([A-Za-z]:)/, "$1")
   .replace(/\/[^/]+$/, "")
   .replace(/\//g, "\\");
-const mpvDir = scriptDir.replace(/\\[^\\]+$/, "");
-const mpvExe = `${mpvDir}\\mpv.exe`;
+const parentDir = scriptDir.replace(/\\[^\\]+$/, "");
+const grandParentDir = parentDir.replace(/\\[^\\]+$/, "");
+const logFile = `${scriptDir}\\bridge.log`;
+
+function fileExists(p: string): boolean {
+  try {
+    return Deno.statSync(p).isFile;
+  } catch {
+    return false;
+  }
+}
+
+function resolveMpv(): { mpvExe: string; mpvDir: string } {
+  for (const dir of [parentDir, grandParentDir]) {
+    const candidate = `${dir}\\mpv.exe`;
+    if (fileExists(candidate)) {
+      return { mpvExe: candidate, mpvDir: dir };
+    }
+  }
+  return { mpvExe: "mpv.exe", mpvDir: parentDir };
+}
+
+function logLine(msg: string) {
+  try {
+    const ts = new Date().toISOString();
+    Deno.writeTextFileSync(logFile, `[${ts}] ${msg}\n`, { append: true });
+  } catch {
+    // Ignore log write failures
+  }
+}
+
+const { mpvExe, mpvDir } = resolveMpv();
+logLine(`Bridge starting on ${HOST}:${PORT} | mpvExe=${mpvExe}`);
 
 const RESERVED_TWITCH = new Set([
   "directory", "videos", "downloads", "jobs", "p", "settings",
@@ -49,11 +79,11 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
   const { pathname } = new URL(req.url);
 
   if (req.method === "GET" && pathname === "/health") {
-    return jsonResponse({ ok: true, mpv: mpvExe });
+    return jsonResponse({ ok: true, mpv: mpvExe, exists: fileExists(mpvExe) });
   }
 
-  // Note: No Access-Control-Allow-Origin header is set on purpose.
-  // Regular websites are blocked by browser CORS, while GM_xmlhttpRequest bypasses CORS cleanly.
+  // No Access-Control-Allow-Origin header: regular websites are blocked by CORS,
+  // while Tampermonkey/Violentmonkey GM_xmlhttpRequest bypasses CORS cleanly.
   if (req.method === "POST" && pathname === "/play") {
     if (req.headers.get("x-mpv-bridge") !== "1") {
       return jsonResponse({ ok: false, error: "Forbidden" }, 403);
@@ -80,6 +110,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
 
     try {
       if (isTwitchLiveUrl(url) && (await hasStreamlink())) {
+        logLine(`Launching streamlink for ${url}`);
         const child = new Deno.Command("streamlink", {
           args: ["--player", mpvExe, "--twitch-low-latency", url, "best"],
           cwd: mpvDir,
@@ -95,6 +126,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       if (ua) args.push(`--user-agent=${ua}`);
       args.push("--", url);
 
+      logLine(`Launching mpv: ${mpvExe} ${args.join(" ")}`);
       const child = new Deno.Command(mpvExe, {
         args,
         cwd: mpvDir,
@@ -102,8 +134,9 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
         stderr: "null",
       }).spawn();
       child.unref();
-      return jsonResponse({ ok: true, launcher: "mpv" });
+      return jsonResponse({ ok: true, launcher: "mpv", mpv: mpvExe });
     } catch (err) {
+      logLine(`Launch failed: ${String(err)}`);
       return jsonResponse({ ok: false, error: String(err) }, 500);
     }
   }
