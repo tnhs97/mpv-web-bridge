@@ -1,14 +1,15 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.3.0
-// @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (.m3u8/.mpd/.mp4) to local mpv HTTP bridge
+// @version      2.4.0
+// @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @match        *://*/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
 // @connect      127.0.0.1
 // @run-at       document-start
 // ==/UserScript==
@@ -38,7 +39,9 @@
   }
 
   function isNativeExtractorHost(hostname) {
-    return /^(?:www\.|m\.|clips\.)?(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com)$/i.test(hostname);
+    return /(?:^|\.)(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|reddit\.com|v\.redd\.it|x\.com|twitter\.com|vimeo\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|soundcloud\.com|rumble\.com|odysee\.com)$/i.test(
+      hostname
+    );
   }
 
   const MEDIA_URL_RE = /\.(?:m3u8|mpd|mp4|webm)(?:$|[?#&])/i;
@@ -59,8 +62,10 @@
   if (!isNativeExtractorHost(window.location.hostname)) {
     const reported = new Set();
 
-    function reportStream(url) {
-      const info = classifyMedia(url);
+    function reportStream(url, overrideInfo = null) {
+      if (!url || !/^https?:\/\//i.test(url)) return;
+      if (IGNORE_URL_RE.test(url)) return;
+      const info = overrideInfo || classifyMedia(url);
       if (!info || reported.has(url)) return;
       reported.add(url);
 
@@ -82,6 +87,74 @@
         } catch (_) {}
       }
     }
+
+    function inspectManifestContent(url, contentType, textSnippet) {
+      if (!url || !/^https?:\/\//i.test(url)) return;
+      const ct = (contentType || "").toLowerCase();
+      const head = (textSnippet || "").trimStart().slice(0, 512);
+
+      if (ct.includes("mpegurl") || head.startsWith("#EXTM3U")) {
+        const isMaster = head.includes("#EXT-X-STREAM-INF") || MASTER_HLS_RE.test(url);
+        reportStream(url, { kind: "HLS", priority: isMaster ? 4 : 2 });
+        return;
+      }
+      if (ct.includes("dash+xml") || /^<\?xml[^>]*>\s*<MPD|^<MPD/i.test(head)) {
+        reportStream(url, { kind: "DASH", priority: 3 });
+      }
+    }
+
+    // Hook page fetch & XHR to catch disguised/extensionless HLS (#EXTM3U) and DASH (<MPD) manifests
+    const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+    try {
+      if (typeof pageWin.fetch === "function") {
+        const origFetch = pageWin.fetch;
+        pageWin.fetch = function (...args) {
+          const p = origFetch.apply(this, args);
+          p.then((res) => {
+            try {
+              if (!res || !res.ok || !res.url) return;
+              const ct = (res.headers && res.headers.get("content-type")) || "";
+              const cl = Number((res.headers && res.headers.get("content-length")) || 0);
+              const maybeManifest =
+                /mpegurl|dash\+xml|text\/plain|octet-stream|application\/xml|text\/xml/i.test(ct) ||
+                !ct ||
+                MEDIA_URL_RE.test(res.url);
+              if (!maybeManifest || (cl > 0 && cl > 512 * 1024)) return;
+              res.clone().text().then((txt) => inspectManifestContent(res.url, ct, txt)).catch(() => {});
+            } catch (_) {}
+          }).catch(() => {});
+          return p;
+        };
+      }
+    } catch (_) {}
+
+    try {
+      if (pageWin.XMLHttpRequest && pageWin.XMLHttpRequest.prototype) {
+        const origOpen = pageWin.XMLHttpRequest.prototype.open;
+        const origSend = pageWin.XMLHttpRequest.prototype.send;
+        pageWin.XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+          this._mpvReqUrl = typeof url === "string" ? url : String(url || "");
+          return origOpen.call(this, method, url, ...rest);
+        };
+        pageWin.XMLHttpRequest.prototype.send = function (...args) {
+          this.addEventListener("load", function () {
+            try {
+              const finalUrl = this.responseURL || this._mpvReqUrl;
+              const ct = this.getResponseHeader("content-type") || "";
+              if (this.responseType === "" || this.responseType === "text") {
+                const txt = typeof this.responseText === "string" ? this.responseText : "";
+                if (txt.length > 0 && txt.length <= 512 * 1024) {
+                  inspectManifestContent(finalUrl, ct, txt);
+                }
+              } else if (/mpegurl|dash\+xml/i.test(ct)) {
+                inspectManifestContent(finalUrl, ct, "");
+              }
+            } catch (_) {}
+          });
+          return origSend.apply(this, args);
+        };
+      }
+    } catch (_) {}
 
     if (typeof PerformanceObserver === "function") {
       try {
@@ -561,6 +634,13 @@
       const first = p.replace(/^\/+/, "").split("/")[0]?.toLowerCase() || "";
       return Boolean(first) && !KICK_RESERVED.has(first);
     }
+    if (/(?:^|\.)reddit\.com$/i.test(h)) return p.includes("/comments/");
+    if (/(?:^|\.)(?:x|twitter)\.com$/i.test(h)) return p.includes("/status/");
+    if (/(?:^|\.)vimeo\.com$/i.test(h)) return /^\/\d+/.test(p);
+    if (/(?:^|\.)bilibili\.com$/i.test(h)) return p.startsWith("/video/") || p.startsWith("/bangumi/play/");
+    if (/(?:^|\.)nicovideo\.jp$/i.test(h)) return p.startsWith("/watch/");
+    if (/(?:^|\.)dailymotion\.com$/i.test(h)) return p.startsWith("/video/");
+    if (/(?:^|\.)tiktok\.com$/i.test(h)) return p.includes("/video/");
     return false;
   }
 
