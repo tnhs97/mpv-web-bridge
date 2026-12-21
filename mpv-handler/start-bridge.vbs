@@ -9,5 +9,5 @@ If Not fso.FileExists(denoExe) Then
 End If
 bridgeScript = scriptDir & "\mpv-bridge.ts"
 
-cmd = """" & denoExe & """ run --allow-net=127.0.0.1:47832 --allow-run --allow-env --allow-read --allow-write """ & bridgeScript & """"
+cmd = """" & denoExe & """ run --allow-net --allow-run --allow-env --allow-read --allow-write """ & bridgeScript & """"
 shell.Run cmd, 0, False
