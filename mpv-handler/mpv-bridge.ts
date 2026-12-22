@@ -553,7 +553,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const isKickLive = !isTwitchLive && isKickLiveUrl(url);
       const chatLaunched = twitchChannel ? launchChatterino(twitchChannel) : false;
       if ((isTwitchLive || isKickLive) && (await hasStreamlink())) {
-        const slArgs = ["--player", mpvExe];
+        const slArgs = ["--player", mpvExe, "--player-args", "--ontop"];
         if (isTwitchLive) slArgs.push("--twitch-low-latency");
         slArgs.push(url, "best");
         logLine(`Launching streamlink for ${url}`);
@@ -570,7 +570,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const proxiedUrl = await maybeCreateDisguisedHlsProxy(url, referer, ua);
       const targetUrl = proxiedUrl || url;
 
-      const args: string[] = [];
+      const args: string[] = ["--ontop"];
       if (!proxiedUrl) {
         if (referer) args.push(`--referrer=${referer}`);
         if (ua) args.push(`--user-agent=${ua}`);
