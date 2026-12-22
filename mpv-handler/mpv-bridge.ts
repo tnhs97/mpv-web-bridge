@@ -56,16 +56,51 @@ const RESERVED_KICK = new Set([
   "help", "about", "auth", "login", "register", "transactions", "subscriptions", "profile",
 ]);
 
-function isTwitchLiveUrl(url: string): boolean {
+function getTwitchChannel(url: string): string | null {
   const m = url.match(/^https?:\/\/(?:www\.|m\.)?twitch\.tv\/([A-Za-z0-9_]+)\/?(?:\?.*)?$/i);
-  if (!m) return false;
-  return !RESERVED_TWITCH.has(m[1].toLowerCase());
+  if (!m) return null;
+  const ch = m[1].toLowerCase();
+  return RESERVED_TWITCH.has(ch) ? null : ch;
 }
 
 function isKickLiveUrl(url: string): boolean {
   const m = url.match(/^https?:\/\/(?:www\.|m\.)?kick\.com\/([A-Za-z0-9_-]+)\/?(?:\?.*)?$/i);
   if (!m) return false;
   return !RESERVED_KICK.has(m[1].toLowerCase());
+}
+
+function resolveChatterino(): string | null {
+  const localAppData = Deno.env.get("LOCALAPPDATA") || "";
+  const candidates = [
+    `${mpvDir}\\chatterino\\chatterino.exe`,
+    "C:\\Program Files\\Chatterino\\chatterino.exe",
+    "C:\\Program Files\\Chatterino7\\chatterino.exe",
+    ...(localAppData ? [`${localAppData}\\Programs\\Chatterino\\chatterino.exe`] : []),
+  ];
+  for (const p of candidates) {
+    if (fileExists(p)) return p;
+  }
+  return null;
+}
+
+function launchChatterino(channel: string): boolean {
+  const exe = resolveChatterino();
+  if (!exe) return false;
+  try {
+    const exeDir = exe.replace(/\\[^\\]+$/, "");
+    logLine(`Launching Chatterino for #${channel}: ${exe} -c ${channel}`);
+    const child = new Deno.Command(exe, {
+      args: ["-c", channel],
+      cwd: exeDir,
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+    child.unref();
+    return true;
+  } catch (err) {
+    logLine(`Chatterino launch failed: ${String(err)}`);
+    return false;
+  }
 }
 
 async function hasStreamlink(): Promise<boolean> {
@@ -513,8 +548,10 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       typeof payload.ua === "string" ? payload.ua.replace(/[\r\n]/g, "").trim() : "";
 
     try {
-      const isTwitchLive = isTwitchLiveUrl(url);
+      const twitchChannel = getTwitchChannel(url);
+      const isTwitchLive = twitchChannel !== null;
       const isKickLive = !isTwitchLive && isKickLiveUrl(url);
+      const chatLaunched = twitchChannel ? launchChatterino(twitchChannel) : false;
       if ((isTwitchLive || isKickLive) && (await hasStreamlink())) {
         const slArgs = ["--player", mpvExe];
         if (isTwitchLive) slArgs.push("--twitch-low-latency");
@@ -527,7 +564,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
           stderr: "null",
         }).spawn();
         child.unref();
-        return jsonResponse({ ok: true, launcher: "streamlink" });
+        return jsonResponse({ ok: true, launcher: "streamlink", chat: chatLaunched });
       }
 
       const proxiedUrl = await maybeCreateDisguisedHlsProxy(url, referer, ua);
@@ -552,6 +589,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
         ok: true,
         launcher: proxiedUrl ? "mpv-hls-proxy" : "mpv",
         mpv: mpvExe,
+        chat: chatLaunched,
       });
     } catch (err) {
       logLine(`Launch failed: ${String(err)}`);
