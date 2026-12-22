@@ -83,9 +83,9 @@ function resolveChatterino(): string | null {
   return null;
 }
 
-function launchChatterino(channel: string): boolean {
+function launchChatterino(channel: string): number | null {
   const exe = resolveChatterino();
-  if (!exe) return false;
+  if (!exe) return null;
   try {
     const exeDir = exe.replace(/\\[^\\]+$/, "");
     logLine(`Launching Chatterino for #${channel}: ${exe} -c ${channel}`);
@@ -95,11 +95,35 @@ function launchChatterino(channel: string): boolean {
       stdout: "null",
       stderr: "null",
     }).spawn();
+    const pid = child.pid;
     child.unref();
-    return true;
+    return pid;
   } catch (err) {
     logLine(`Chatterino launch failed: ${String(err)}`);
-    return false;
+    return null;
+  }
+}
+
+function tileTwitchWindows(mpvPid: number, chatPid: number) {
+  const tiler = `${scriptDir}\\tile-windows.ps1`;
+  if (!fileExists(tiler)) return;
+  try {
+    const child = new Deno.Command("powershell.exe", {
+      args: [
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-WindowStyle", "Hidden",
+        "-File", tiler,
+        "-MpvPid", String(mpvPid),
+        "-ChatPid", String(chatPid),
+      ],
+      cwd: scriptDir,
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+    child.unref();
+  } catch (err) {
+    logLine(`Window tiling failed: ${String(err)}`);
   }
 }
 
@@ -551,9 +575,14 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const twitchChannel = getTwitchChannel(url);
       const isTwitchLive = twitchChannel !== null;
       const isKickLive = !isTwitchLive && isKickLiveUrl(url);
-      const chatLaunched = twitchChannel ? launchChatterino(twitchChannel) : false;
+      const chatPid = twitchChannel ? launchChatterino(twitchChannel) : null;
+      const chatLaunched = chatPid !== null;
+      const playerBaseArgs = chatLaunched
+        ? ["--ontop", "--script-opts=bring-to-front=yes", "--auto-window-resize=no"]
+        : ["--ontop", "--script-opts=bring-to-front=yes"];
+
       if ((isTwitchLive || isKickLive) && (await hasStreamlink())) {
-        const slArgs = ["--player", mpvExe, "--player-args", "--ontop --script-opts=bring-to-front=yes"];
+        const slArgs = ["--player", mpvExe, "--player-args", playerBaseArgs.join(" ")];
         if (isTwitchLive) slArgs.push("--twitch-low-latency");
         slArgs.push(url, "best");
         logLine(`Launching streamlink for ${url}`);
@@ -564,13 +593,14 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
           stderr: "null",
         }).spawn();
         child.unref();
+        if (chatPid !== null) tileTwitchWindows(0, chatPid);
         return jsonResponse({ ok: true, launcher: "streamlink", chat: chatLaunched });
       }
 
       const proxiedUrl = await maybeCreateDisguisedHlsProxy(url, referer, ua);
       const targetUrl = proxiedUrl || url;
 
-      const args: string[] = ["--ontop", "--script-opts=bring-to-front=yes"];
+      const args: string[] = [...playerBaseArgs];
       if (!proxiedUrl) {
         if (referer) args.push(`--referrer=${referer}`);
         if (ua) args.push(`--user-agent=${ua}`);
@@ -584,7 +614,9 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
         stdout: "null",
         stderr: "null",
       }).spawn();
+      const mpvPid = child.pid;
       child.unref();
+      if (chatPid !== null) tileTwitchWindows(mpvPid, chatPid);
       return jsonResponse({
         ok: true,
         launcher: proxiedUrl ? "mpv-hls-proxy" : "mpv",
