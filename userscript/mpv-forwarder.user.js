@@ -1,12 +1,14 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.4.0
+// @version      2.5.0
 // @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @match        *://*/*
 // @grant        GM_registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
@@ -42,6 +44,48 @@
     return /(?:^|\.)(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|reddit\.com|v\.redd\.it|x\.com|twitter\.com|vimeo\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|soundcloud\.com|rumble\.com|odysee\.com)$/i.test(
       hostname
     );
+  }
+
+  // Local per-site whitelist (built-in native hosts are always enabled;
+  // other top-level sites stay completely idle until enabled via menu command)
+  const WHITELIST_KEY = "mpv_user_whitelist";
+
+  function normalizeHost(host) {
+    return String(host || "").toLowerCase().replace(/^www\./, "");
+  }
+
+  function getUserWhitelist() {
+    if (typeof GM_getValue !== "function") return [];
+    const list = GM_getValue(WHITELIST_KEY, []);
+    return Array.isArray(list) ? list : [];
+  }
+
+  function isUserWhitelisted(host) {
+    const h = normalizeHost(host);
+    if (!h) return false;
+    return getUserWhitelist().some((entry) => h === entry || h.endsWith("." + entry));
+  }
+
+  if (IS_TOP) {
+    const host = normalizeHost(window.location.hostname);
+    const isNative = isNativeExtractorHost(window.location.hostname);
+    const isAllowed = isNative || isUserWhitelisted(host);
+
+    if (!isNative && host && typeof GM_registerMenuCommand === "function" && typeof GM_setValue === "function") {
+      GM_registerMenuCommand(
+        isAllowed ? `Disable ▶ mpv on ${host}` : `Enable ▶ mpv on ${host}`,
+        () => {
+          const list = getUserWhitelist();
+          const next = isAllowed
+            ? list.filter((entry) => entry !== host)
+            : Array.from(new Set([...list, host]));
+          GM_setValue(WHITELIST_KEY, next);
+          window.location.reload();
+        }
+      );
+    }
+
+    if (!isAllowed) return;
   }
 
   const MEDIA_URL_RE = /\.(?:m3u8|mpd|mp4|webm)(?:$|[?#&])/i;
