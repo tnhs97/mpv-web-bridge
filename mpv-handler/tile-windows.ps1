@@ -29,6 +29,9 @@ public static class WinTile {
     public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -40,6 +43,9 @@ public static class WinTile {
     [DllImport("user32.dll")]
     public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
@@ -50,6 +56,7 @@ public static class WinTile {
     public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint WM_CLOSE = 0x0010;
     public const int SW_RESTORE = 9;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
@@ -133,6 +140,8 @@ function Place-WindowFlush {
     [WinTile]::SetWindowPos($Hwnd, [WinTile]::HWND_NOTOPMOST, $adjX, $adjY, $adjW, $adjH, $flags -bor [WinTile]::SWP_NOACTIVATE) | Out-Null
 }
 
+$mpvHwnd = [IntPtr]::Zero
+$chatHwnd = [IntPtr]::Zero
 $mpvDone = $false
 $chatDone = $false
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
@@ -141,6 +150,7 @@ while ((-not $mpvDone -or -not $chatDone) -and [DateTime]::UtcNow -lt $deadline)
     if (-not $mpvDone) {
         $hMpv = Find-WindowHandle -TargetPid $MpvPid -ProcName 'mpv'
         if ($hMpv -ne [IntPtr]::Zero) {
+            $mpvHwnd = $hMpv
             Place-WindowFlush -Hwnd $hMpv -X $wa.Left -Y $wa.Top -W $mpvW -H $wa.Height
             $mpvDone = $true
         }
@@ -148,11 +158,23 @@ while ((-not $mpvDone -or -not $chatDone) -and [DateTime]::UtcNow -lt $deadline)
     if (-not $chatDone) {
         $hChat = Find-WindowHandle -TargetPid $ChatPid -ProcName $ChatProcName -TitleHint $ChatTitle
         if ($hChat -ne [IntPtr]::Zero) {
+            $chatHwnd = $hChat
             Place-WindowFlush -Hwnd $hChat -X ($wa.Left + $mpvW) -Y $wa.Top -W $chatW -H $wa.Height -DarkTitleBar:($ChatProcName -eq 'msedge')
             $chatDone = $true
         }
     }
     if (-not $mpvDone -or -not $chatDone) {
         Start-Sleep -Milliseconds 100
+    }
+}
+
+# Stay alive silently and close the paired comment/chat window when mpv exits
+if ($mpvHwnd -ne [IntPtr]::Zero -and $chatHwnd -ne [IntPtr]::Zero) {
+    while ([WinTile]::IsWindow($chatHwnd)) {
+        if (-not [WinTile]::IsWindow($mpvHwnd)) {
+            [WinTile]::PostMessage($chatHwnd, [WinTile]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+            break
+        }
+        Start-Sleep -Milliseconds 400
     }
 }
