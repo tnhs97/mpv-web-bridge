@@ -224,10 +224,23 @@ function pruneHlsSessions() {
   }
 }
 
+function extractOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+}
+
 function buildUpstreamHeaders(referer: string, ua: string, extra?: Record<string, string>): Headers {
   const h = new Headers(extra);
-  if (referer) h.set("Referer", referer);
+  if (referer) {
+    h.set("Referer", referer);
+    const origin = extractOrigin(referer);
+    if (origin) h.set("Origin", origin);
+  }
   if (ua) h.set("User-Agent", ua);
+  h.set("Accept-Language", "en-US,en;q=0.9");
   return h;
 }
 
@@ -683,7 +696,12 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
         args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${ytIpcId}`);
       }
       if (!proxiedUrl) {
-        if (referer) args.push(`--referrer=${referer}`);
+        if (referer) {
+          args.push(`--referrer=${referer}`);
+          const origin = extractOrigin(referer);
+          if (origin) args.push(`--http-header-fields-append=Origin: ${origin}`);
+          args.push("--http-header-fields-append=Accept-Language: en-US,en;q=0.9");
+        }
         if (ua) args.push(`--user-agent=${ua}`);
       }
       args.push("--", targetUrl);
