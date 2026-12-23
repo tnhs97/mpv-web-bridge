@@ -159,9 +159,11 @@ function parseInnerTubeCommentsPage(data: any): {
   nextContinuation?: string;
   sortTokens?: { label: string; token: string }[];
 } {
-  // Build lookup map of commentEntityPayload mutations (YouTube's modern entity format)
+  // Build lookup maps of commentEntityPayload & engagementToolbarStateEntityPayload mutations
   // deno-lint-ignore no-explicit-any
   const entityMap = new Map<string, any>();
+  // deno-lint-ignore no-explicit-any
+  const toolbarStateMap = new Map<string, any>();
   const mutations = data?.frameworkUpdates?.entityBatchUpdate?.mutations;
   if (Array.isArray(mutations)) {
     for (const m of mutations) {
@@ -171,6 +173,11 @@ function parseInnerTubeCommentsPage(data: any): {
       }
       if (m?.entityKey && payload) {
         entityMap.set(m.entityKey, payload);
+      }
+      const tbState = m?.payload?.engagementToolbarStateEntityPayload;
+      if (tbState) {
+        if (m?.entityKey) toolbarStateMap.set(m.entityKey, tbState);
+        if (tbState.key) toolbarStateMap.set(tbState.key, tbState);
       }
     }
   }
@@ -226,6 +233,13 @@ function parseInnerTubeCommentsPage(data: any): {
           const props = entity.properties || {};
           const author = entity.author || {};
           const toolbar = entity.toolbar || {};
+          const tbState =
+            toolbarStateMap.get(props.toolbarStateKey) ||
+            toolbarStateMap.get(commentView.toolbarStateKey);
+          const heartState = typeof tbState?.heartState === "string" ? tbState.heartState : "";
+          const isHearted =
+            heartState === "TOOLBAR_HEART_STATE_HEARTED" ||
+            heartState === "TOOLBAR_HEART_STATE_HEARTED_EDITABLE";
           const replyNum = parseInt(String(toolbar.replyCount || "0").replace(/[^\d]/g, ""), 10) || 0;
           comments.push({
             id: String(props.commentId || cid),
@@ -236,7 +250,7 @@ function parseInnerTubeCommentsPage(data: any): {
             likes: String(toolbar.likeCountNotliked || toolbar.likeCountLiked || ""),
             replyCount: replyNum,
             isPinned: Boolean(commentView.pinnedText),
-            isHearted: Boolean(toolbar.heartActiveTooltip),
+            isHearted,
             isCreator: Boolean(author.isCreator),
             replyToken: typeof replyToken === "string" ? replyToken : undefined,
           });
@@ -256,7 +270,7 @@ function parseInnerTubeCommentsPage(data: any): {
           likes: textFromRuns(legacy.voteCount),
           replyCount: Number(legacy.replyCount || 0),
           isPinned: Boolean(legacy.pinnedCommentBadge),
-          isHearted: Boolean(legacy.actionButtons?.commentActionButtonsRenderer?.creatorHeart),
+          isHearted: Boolean(legacy.actionButtons?.commentActionButtonsRenderer?.creatorHeart?.creatorHeartRenderer?.isHearted),
           isCreator: Boolean(legacy.authorIsChannelOwner),
           replyToken: typeof replyToken === "string" ? replyToken : undefined,
         });
@@ -736,6 +750,7 @@ function renderCommentNode(c) {
     const b = document.createElement("span");
     b.className = "badge heart";
     b.textContent = "♥";
+    b.title = "Hearted by creator";
     head.appendChild(b);
   }
   body.appendChild(head);
