@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.5.1
+// @version      2.5.2
 // @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -89,8 +89,22 @@
   }
 
   const MEDIA_PATH_RE = /\.(?:m3u8|mpd|mp4|webm)$/i;
-  const MASTER_HLS_RE = /(?:master|playlist|index)[^/]*\.m3u8/i;
+  const MASTER_HLS_RE = /(?:^|\/)(?:master|playlist)[^/]*\.m3u8$/i;
   const IGNORE_URL_RE = /(?:doubleclick\.net|googlesyndication\.com|google-analytics\.com|jwpltx\.com|\/ads?\/|\/ping\.gif|\/beacon|preview\.mp4|thumb)/i;
+
+  function isAudioOnlyHlsPath(pathname) {
+    const file = (pathname.split("/").pop() || "").toLowerCase();
+    if (!file.endsWith(".m3u8")) return false;
+    if (/(?:^|[-_.])v\d+(?:[-_.]|$)/.test(file)) return false;
+    return /(?:^|[-_.])(?:a\d+|audio)(?:[-_.]|$)/.test(file);
+  }
+
+  function isVideoOnlyHlsPath(pathname) {
+    const file = (pathname.split("/").pop() || "").toLowerCase();
+    if (!file.endsWith(".m3u8")) return false;
+    if (/(?:^|[-_.])a\d+(?:[-_.]|$)/.test(file)) return false;
+    return /(?:^|[-_.])v\d+(?:[-_.]|$)/.test(file);
+  }
 
   function classifyMedia(url) {
     if (!url || !/^https?:\/\//i.test(url)) return null;
@@ -103,7 +117,12 @@
     }
     if (!MEDIA_PATH_RE.test(pathname)) return null;
     const lower = pathname.toLowerCase();
-    if (lower.endsWith(".m3u8")) return { kind: "HLS", priority: MASTER_HLS_RE.test(pathname) ? 3 : 2 };
+    if (lower.endsWith(".m3u8")) {
+      if (isAudioOnlyHlsPath(pathname)) return null;
+      if (MASTER_HLS_RE.test(pathname)) return { kind: "HLS", priority: 4 };
+      if (isVideoOnlyHlsPath(pathname)) return { kind: "HLS", priority: 1 };
+      return { kind: "HLS", priority: 2 };
+    }
     if (lower.endsWith(".mpd")) return { kind: "DASH", priority: 2 };
     return { kind: "MP4", priority: 1 };
   }
@@ -144,8 +163,14 @@
       const head = (textSnippet || "").trimStart().slice(0, 512);
 
       if (ct.includes("mpegurl") || head.startsWith("#EXTM3U")) {
-        const isMaster = head.includes("#EXT-X-STREAM-INF") || MASTER_HLS_RE.test(url);
-        reportStream(url, { kind: "HLS", priority: isMaster ? 4 : 2 });
+        let pathname = "";
+        try {
+          pathname = new URL(url).pathname;
+        } catch (_) {}
+        const isMaster = head.includes("#EXT-X-STREAM-INF") || MASTER_HLS_RE.test(pathname);
+        if (!isMaster && isAudioOnlyHlsPath(pathname)) return;
+        const priority = isMaster ? 5 : isVideoOnlyHlsPath(pathname) ? 1 : 2;
+        reportStream(url, { kind: "HLS", priority });
         return;
       }
       if (ct.includes("dash+xml") || /^<\?xml[^>]*>\s*<MPD|^<MPD/i.test(head)) {
@@ -219,10 +244,21 @@
 
     function scanVideoTags() {
       document.querySelectorAll("video, video source").forEach((el) => {
-        const src = el.currentSrc || el.src || el.getAttribute("src");
-        if (src && !src.startsWith("blob:")) reportStream(src);
+        const rawSrc = el.currentSrc || el.src || el.getAttribute("src");
+        if (!rawSrc || rawSrc.startsWith("blob:") || rawSrc.startsWith("data:")) return;
+        let resolved = "";
+        try {
+          resolved = new URL(rawSrc, window.location.href).href;
+        } catch (_) {
+          return;
+        }
+        const info = classifyMedia(resolved) || { kind: "VIDEO", priority: 1 };
+        reportStream(resolved, info);
       });
     }
+
+    document.addEventListener("loadstart", scanVideoTags, true);
+    document.addEventListener("loadedmetadata", scanVideoTags, true);
 
     window.addEventListener("DOMContentLoaded", () => {
       scanVideoTags();
