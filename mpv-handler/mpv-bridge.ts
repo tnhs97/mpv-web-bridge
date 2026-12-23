@@ -1,5 +1,12 @@
 // Localhost HTTP bridge for mpv + Streamlink (runs on bundled deno.exe)
-// Listens on 127.0.0.1:47832 with GET /health, POST /play, and /hls/* proxy
+// Listens on 127.0.0.1:47832 with GET /health, POST /play, /hls/* proxy, and /yt/* comments
+
+import {
+  extractYouTubeVideoId,
+  fetchYouTubeComments,
+  renderYouTubeCommentsHtml,
+  seekMpvViaPipe,
+} from "./yt-comments.ts";
 
 const HOST = "127.0.0.1";
 const PORT = 47832;
@@ -104,19 +111,55 @@ function launchChatterino(channel: string): number | null {
   }
 }
 
-function tileTwitchWindows(mpvPid: number, chatPid: number) {
+function resolveEdge(): string | null {
+  const localAppData = Deno.env.get("LOCALAPPDATA") || "";
+  const candidates = [
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    ...(localAppData ? [`${localAppData}\\Microsoft\\Edge\\Application\\msedge.exe`] : []),
+  ];
+  for (const p of candidates) {
+    if (fileExists(p)) return p;
+  }
+  return null;
+}
+
+function launchYouTubeCommentsWindow(videoId: string, ipcId: string): number | null {
+  const edgeExe = resolveEdge();
+  if (!edgeExe) return null;
+  try {
+    const appUrl = `${LOCAL_BASE}/yt/comments?v=${encodeURIComponent(videoId)}&ipc=${encodeURIComponent(ipcId)}`;
+    logLine(`Launching YouTube comments panel for ${videoId}`);
+    const child = new Deno.Command(edgeExe, {
+      args: [`--app=${appUrl}`],
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+    const pid = child.pid;
+    child.unref();
+    return pid;
+  } catch (err) {
+    logLine(`YouTube comments window failed: ${String(err)}`);
+    return null;
+  }
+}
+
+function tileSideBySide(mpvPid: number, chatPid: number, chatProcName = "chatterino", chatTitle = "") {
   const tiler = `${scriptDir}\\tile-windows.ps1`;
   if (!fileExists(tiler)) return;
   try {
+    const args = [
+      "-NoProfile",
+      "-ExecutionPolicy", "Bypass",
+      "-WindowStyle", "Hidden",
+      "-File", tiler,
+      "-MpvPid", String(mpvPid),
+      "-ChatPid", String(chatPid),
+      "-ChatProcName", chatProcName,
+    ];
+    if (chatTitle) args.push("-ChatTitle", chatTitle);
     const child = new Deno.Command("powershell.exe", {
-      args: [
-        "-NoProfile",
-        "-ExecutionPolicy", "Bypass",
-        "-WindowStyle", "Hidden",
-        "-File", tiler,
-        "-MpvPid", String(mpvPid),
-        "-ChatPid", String(chatPid),
-      ],
+      args,
       cwd: scriptDir,
       stdout: "null",
       stderr: "null",
@@ -544,6 +587,35 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
     return handleHlsProxy(reqUrl);
   }
 
+  if (req.method === "GET" && pathname === "/yt/comments") {
+    const v = reqUrl.searchParams.get("v") || "";
+    const ipc = reqUrl.searchParams.get("ipc") || "";
+    if (!/^[A-Za-z0-9_-]{11}$/.test(v)) {
+      return new Response("Invalid video ID", { status: 400 });
+    }
+    return new Response(renderYouTubeCommentsHtml(v, ipc), {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+
+  if (req.method === "GET" && pathname === "/yt/comments/api") {
+    const v = reqUrl.searchParams.get("v") || "";
+    const c = reqUrl.searchParams.get("c") || undefined;
+    const result = await fetchYouTubeComments(v, mpvDir, c);
+    return jsonResponse(result as unknown as Record<string, unknown>, result.ok ? 200 : 502);
+  }
+
+  if (req.method === "POST" && pathname === "/yt/seek") {
+    try {
+      const body = (await req.json()) as { ipc?: string; seconds?: number };
+      const ok = await seekMpvViaPipe(String(body.ipc || ""), Number(body.seconds));
+      return jsonResponse({ ok });
+    } catch {
+      return jsonResponse({ ok: false }, 400);
+    }
+  }
+
   // No Access-Control-Allow-Origin header: regular websites are blocked by CORS,
   // while Tampermonkey/Violentmonkey GM_xmlhttpRequest bypasses CORS cleanly.
   if (req.method === "POST" && pathname === "/play") {
@@ -575,9 +647,14 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const twitchChannel = getTwitchChannel(url);
       const isTwitchLive = twitchChannel !== null;
       const isKickLive = !isTwitchLive && isKickLiveUrl(url);
+      const ytVideoId = !isTwitchLive && !isKickLive ? extractYouTubeVideoId(url) : null;
+
       const chatPid = twitchChannel ? launchChatterino(twitchChannel) : null;
-      const chatLaunched = chatPid !== null;
-      const playerBaseArgs = chatLaunched
+      const ytIpcId = ytVideoId ? `yt_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
+      const ytWinPid = ytVideoId && ytIpcId ? launchYouTubeCommentsWindow(ytVideoId, ytIpcId) : null;
+
+      const sidePanelLaunched = chatPid !== null || ytWinPid !== null;
+      const playerBaseArgs = sidePanelLaunched
         ? ["--ontop", "--script-opts=bring-to-front=yes", "--auto-window-resize=no"]
         : ["--ontop", "--script-opts=bring-to-front=yes"];
 
@@ -593,14 +670,17 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
           stderr: "null",
         }).spawn();
         child.unref();
-        if (chatPid !== null) tileTwitchWindows(0, chatPid);
-        return jsonResponse({ ok: true, launcher: "streamlink", chat: chatLaunched });
+        if (chatPid !== null) tileSideBySide(0, chatPid, "chatterino", "");
+        return jsonResponse({ ok: true, launcher: "streamlink", chat: chatPid !== null });
       }
 
       const proxiedUrl = await maybeCreateDisguisedHlsProxy(url, referer, ua);
       const targetUrl = proxiedUrl || url;
 
       const args: string[] = [...playerBaseArgs];
+      if (ytIpcId) {
+        args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${ytIpcId}`);
+      }
       if (!proxiedUrl) {
         if (referer) args.push(`--referrer=${referer}`);
         if (ua) args.push(`--user-agent=${ua}`);
@@ -616,12 +696,17 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       }).spawn();
       const mpvPid = child.pid;
       child.unref();
-      if (chatPid !== null) tileTwitchWindows(mpvPid, chatPid);
+      if (chatPid !== null) {
+        tileSideBySide(mpvPid, chatPid, "chatterino", "");
+      } else if (ytWinPid !== null && ytVideoId) {
+        tileSideBySide(mpvPid, ytWinPid, "msedge", ytVideoId);
+      }
       return jsonResponse({
         ok: true,
         launcher: proxiedUrl ? "mpv-hls-proxy" : "mpv",
         mpv: mpvExe,
-        chat: chatLaunched,
+        chat: chatPid !== null,
+        comments: ytWinPid !== null,
       });
     } catch (err) {
       logLine(`Launch failed: ${String(err)}`);

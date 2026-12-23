@@ -1,6 +1,8 @@
 param(
     [int]$MpvPid = 0,
     [int]$ChatPid = 0,
+    [string]$ChatProcName = 'chatterino',
+    [string]$ChatTitle = '',
     [int]$ChatWidthPct = 22
 )
 
@@ -66,18 +68,29 @@ $chatW = [Math]::Max(340, [Math]::Min(460, [int]([Math]::Round($wa.Width * $Chat
 $mpvW = $wa.Width - $chatW
 
 function Find-WindowHandle {
-    param([int]$TargetPid, [string]$ProcName)
+    param([int]$TargetPid, [string]$ProcName, [string]$TitleHint = '')
 
     if ($TargetPid -gt 0) {
         $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
         if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero -and [WinTile]::IsWindowVisible($p.MainWindowHandle)) {
-            return $p.MainWindowHandle
+            if (-not $TitleHint -or $p.MainWindowTitle -like "*$TitleHint*") {
+                return $p.MainWindowHandle
+            }
         }
     }
 
-    $candidates = Get-Process -Name $ProcName -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and [WinTile]::IsWindowVisible($_.MainWindowHandle) } |
-        Sort-Object StartTime -Descending
+    $procs = Get-Process -Name $ProcName -ErrorAction SilentlyContinue |
+        Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and [WinTile]::IsWindowVisible($_.MainWindowHandle) }
+
+    if ($TitleHint) {
+        $matched = $procs | Where-Object { $_.MainWindowTitle -like "*$TitleHint*" } | Sort-Object StartTime -Descending
+        if ($matched) {
+            return ($matched | Select-Object -First 1).MainWindowHandle
+        }
+        return [IntPtr]::Zero
+    }
+
+    $candidates = $procs | Sort-Object StartTime -Descending
     if ($candidates) {
         return ($candidates | Select-Object -First 1).MainWindowHandle
     }
@@ -125,7 +138,7 @@ while ((-not $mpvDone -or -not $chatDone) -and [DateTime]::UtcNow -lt $deadline)
         }
     }
     if (-not $chatDone) {
-        $hChat = Find-WindowHandle -TargetPid $ChatPid -ProcName 'chatterino'
+        $hChat = Find-WindowHandle -TargetPid $ChatPid -ProcName $ChatProcName -TitleHint $ChatTitle
         if ($hChat -ne [IntPtr]::Zero) {
             Place-WindowFlush -Hwnd $hChat -X ($wa.Left + $mpvW) -Y $wa.Top -W $chatW -H $wa.Height
             $chatDone = $true
