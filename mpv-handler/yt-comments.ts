@@ -267,7 +267,11 @@ function parseInnerTubeCommentsPage(data: any): {
   return { comments, nextContinuation, sortTokens };
 }
 
-async function fetchViaYtDlpFallback(videoId: string, mpvDir: string): Promise<YtCommentsResponse> {
+async function fetchViaYtDlpFallback(
+  videoId: string,
+  mpvDir: string,
+  sort: "top" | "new" = "top",
+): Promise<YtCommentsResponse> {
   const ytdlp = `${mpvDir}\\yt-dlp.exe`;
   try {
     const out = await new Deno.Command(ytdlp, {
@@ -276,7 +280,7 @@ async function fetchViaYtDlpFallback(videoId: string, mpvDir: string): Promise<Y
         "--write-comments",
         "--dump-single-json",
         "--no-warnings",
-        "--extractor-args", "youtube:max_comments=40,all,0,0",
+        "--extractor-args", `youtube:comment_sort=${sort};max_comments=40,all,0,0`,
         `https://www.youtube.com/watch?v=${videoId}`,
       ],
       cwd: mpvDir,
@@ -322,6 +326,7 @@ export async function fetchYouTubeComments(
   videoId: string,
   mpvDir: string,
   continuation?: string,
+  sort: "top" | "new" = "top",
 ): Promise<YtCommentsResponse> {
   if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
     return { ok: false, videoId, comments: [], error: "Invalid video ID" };
@@ -341,7 +346,15 @@ export async function fetchYouTubeComments(
     if (tok) {
       const page = await postInnerTubeNext({ continuation: tok });
       if (page) {
-        const parsed = parseInnerTubeCommentsPage(page);
+        let parsed = parseInnerTubeCommentsPage(page);
+        if (sort === "new" && parsed.sortTokens && parsed.sortTokens.length > 1) {
+          const newTok = parsed.sortTokens.find((s) => /new/i.test(s.label))?.token || parsed.sortTokens[1].token;
+          const pageNew = await postInnerTubeNext({ continuation: newTok });
+          if (pageNew) {
+            const parsedNew = parseInnerTubeCommentsPage(pageNew);
+            parsed = { ...parsedNew, sortTokens: parsed.sortTokens };
+          }
+        }
         if (parsed.comments.length > 0 || !meta.isLive) {
           return {
             ok: true,
@@ -357,7 +370,7 @@ export async function fetchYouTubeComments(
     }
   }
 
-  return await fetchViaYtDlpFallback(videoId, mpvDir);
+  return await fetchViaYtDlpFallback(videoId, mpvDir, sort);
 }
 
 export async function seekMpvViaPipe(ipcId: string, seconds: number): Promise<boolean> {
@@ -402,6 +415,8 @@ export function renderYouTubeCommentsHtml(videoId: string, ipcId: string): strin
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#0f0f0f" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23181818'/%3E%3Cpolygon points='12,9 24,16 12,23' fill='%23ff3b30'/%3E%3C/svg%3E" />
 <title>YT Comments — ${safeVid}</title>
 <style>
   :root {
@@ -604,7 +619,10 @@ export function renderYouTubeCommentsHtml(videoId: string, ipcId: string): strin
   </div>
   <div class="meta-row">
     <span id="channel-name"></span>
-    <div id="sort-bar" class="sort-bar"></div>
+    <div id="sort-bar" class="sort-bar">
+      <button type="button" class="sort-btn active" data-sort="top">Top</button>
+      <button type="button" class="sort-btn" data-sort="new">Newest</button>
+    </div>
   </div>
 </header>
 <main>
@@ -771,7 +789,21 @@ function renderCommentNode(c) {
   return row;
 }
 
-async function loadComments(continuation = null, append = false) {
+let currentSort = "top";
+let sortTokensMap = {};
+
+sortBar.querySelectorAll(".sort-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const nextSort = btn.dataset.sort;
+    if (nextSort === currentSort) return;
+    currentSort = nextSort;
+    sortBar.querySelectorAll(".sort-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    const tok = sortTokensMap[currentSort] || null;
+    loadComments(tok, false, currentSort);
+  });
+});
+
+async function loadComments(continuation = null, append = false, sort = currentSort) {
   if (!append) {
     listEl.innerHTML = '<div class="status">Loading comments...</div>';
     loadMoreBtn.style.display = "none";
@@ -781,7 +813,7 @@ async function loadComments(continuation = null, append = false) {
   }
 
   try {
-    let apiUrl = "/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID);
+    let apiUrl = "/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&sort=" + encodeURIComponent(sort);
     if (continuation) apiUrl += "&c=" + encodeURIComponent(continuation);
     const res = await fetch(apiUrl);
     const data = await res.json();
@@ -792,19 +824,11 @@ async function loadComments(continuation = null, append = false) {
     }
     if (data.channel) channelEl.textContent = data.channel;
 
-    if (data.sortTokens && sortBar.childNodes.length === 0) {
-      data.sortTokens.forEach((st, idx) => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "sort-btn" + (idx === 0 ? " active" : "");
-        btn.textContent = st.label;
-        btn.addEventListener("click", () => {
-          sortBar.querySelectorAll(".sort-btn").forEach((b) => b.classList.remove("active"));
-          btn.classList.add("active");
-          loadComments(st.token, false);
-        });
-        sortBar.appendChild(btn);
-      });
+    if (Array.isArray(data.sortTokens) && data.sortTokens.length > 0) {
+      for (const st of data.sortTokens) {
+        if (/new/i.test(st.label)) sortTokensMap.new = st.token;
+        else sortTokensMap.top = st.token;
+      }
     }
 
     if (!append) listEl.textContent = "";

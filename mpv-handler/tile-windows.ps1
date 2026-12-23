@@ -43,12 +43,16 @@ public static class WinTile {
     [DllImport("dwmapi.dll")]
     public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
 
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const int SW_RESTORE = 9;
     public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 }
 "@
 
@@ -98,9 +102,13 @@ function Find-WindowHandle {
 }
 
 function Place-WindowFlush {
-    param([IntPtr]$Hwnd, [int]$X, [int]$Y, [int]$W, [int]$H)
+    param([IntPtr]$Hwnd, [int]$X, [int]$Y, [int]$W, [int]$H, [switch]$DarkTitleBar)
 
     [WinTile]::ShowWindow($Hwnd, [WinTile]::SW_RESTORE) | Out-Null
+    if ($DarkTitleBar) {
+        $dark = 1
+        [WinTile]::DwmSetWindowAttribute($Hwnd, [WinTile]::DWMWA_USE_IMMERSIVE_DARK_MODE, [ref]$dark, 4) | Out-Null
+    }
 
     # Compensate for Windows 10/11 invisible DWM border shadows so panes sit flush
     $winRect = New-Object WinTile+RECT
@@ -140,7 +148,7 @@ while ((-not $mpvDone -or -not $chatDone) -and [DateTime]::UtcNow -lt $deadline)
     if (-not $chatDone) {
         $hChat = Find-WindowHandle -TargetPid $ChatPid -ProcName $ChatProcName -TitleHint $ChatTitle
         if ($hChat -ne [IntPtr]::Zero) {
-            Place-WindowFlush -Hwnd $hChat -X ($wa.Left + $mpvW) -Y $wa.Top -W $chatW -H $wa.Height
+            Place-WindowFlush -Hwnd $hChat -X ($wa.Left + $mpvW) -Y $wa.Top -W $chatW -H $wa.Height -DarkTitleBar:($ChatProcName -eq 'msedge')
             $chatDone = $true
         }
     }

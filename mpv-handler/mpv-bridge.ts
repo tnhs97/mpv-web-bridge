@@ -602,7 +602,8 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
   if (req.method === "GET" && pathname === "/yt/comments/api") {
     const v = reqUrl.searchParams.get("v") || "";
     const c = reqUrl.searchParams.get("c") || undefined;
-    const result = await fetchYouTubeComments(v, mpvDir, c);
+    const sort = reqUrl.searchParams.get("sort") === "new" ? "new" : "top";
+    const result = await fetchYouTubeComments(v, mpvDir, c, sort);
     return jsonResponse(result as unknown as Record<string, unknown>, result.ok ? 200 : 502);
   }
 
