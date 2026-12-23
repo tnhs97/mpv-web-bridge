@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.5.0
+// @version      2.5.1
 // @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -88,17 +88,23 @@
     if (!isAllowed) return;
   }
 
-  const MEDIA_URL_RE = /\.(?:m3u8|mpd|mp4|webm)(?:$|[?#&])/i;
+  const MEDIA_PATH_RE = /\.(?:m3u8|mpd|mp4|webm)$/i;
   const MASTER_HLS_RE = /(?:master|playlist|index)[^/]*\.m3u8/i;
-  const IGNORE_URL_RE = /(?:doubleclick\.net|googlesyndication\.com|google-analytics\.com|\/ads?\/|preview\.mp4|thumb)/i;
+  const IGNORE_URL_RE = /(?:doubleclick\.net|googlesyndication\.com|google-analytics\.com|jwpltx\.com|\/ads?\/|\/ping\.gif|\/beacon|preview\.mp4|thumb)/i;
 
   function classifyMedia(url) {
     if (!url || !/^https?:\/\//i.test(url)) return null;
     if (IGNORE_URL_RE.test(url)) return null;
-    if (!MEDIA_URL_RE.test(url)) return null;
-    const lower = url.toLowerCase();
-    if (lower.includes(".m3u8")) return { kind: "HLS", priority: MASTER_HLS_RE.test(url) ? 3 : 2 };
-    if (lower.includes(".mpd")) return { kind: "DASH", priority: 2 };
+    let pathname = "";
+    try {
+      pathname = new URL(url).pathname;
+    } catch (_) {
+      return null;
+    }
+    if (!MEDIA_PATH_RE.test(pathname)) return null;
+    const lower = pathname.toLowerCase();
+    if (lower.endsWith(".m3u8")) return { kind: "HLS", priority: MASTER_HLS_RE.test(pathname) ? 3 : 2 };
+    if (lower.endsWith(".mpd")) return { kind: "DASH", priority: 2 };
     return { kind: "MP4", priority: 1 };
   }
 
@@ -162,7 +168,7 @@
               const maybeManifest =
                 /mpegurl|dash\+xml|text\/plain|octet-stream|application\/xml|text\/xml/i.test(ct) ||
                 !ct ||
-                MEDIA_URL_RE.test(res.url);
+                classifyMedia(res.url) !== null;
               if (!maybeManifest || (cl > 0 && cl > 512 * 1024)) return;
               res.clone().text().then((txt) => inspectManifestContent(res.url, ct, txt)).catch(() => {});
             } catch (_) {}
