@@ -664,7 +664,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       return jsonResponse({ ok: false, error: "Forbidden" }, 403);
     }
 
-    let payload: { url?: string; referer?: string; ua?: string };
+    let payload: { url?: string; referer?: string; ua?: string; startSeconds?: number };
     try {
       payload = await req.json();
     } catch {
@@ -674,6 +674,11 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
     const url = typeof payload.url === "string" ? payload.url.trim() : "";
     if (!/^https?:\/\//i.test(url)) {
       return jsonResponse({ ok: false, error: "Invalid URL" }, 400);
+    }
+    const { startSeconds } = payload;
+    if (startSeconds !== undefined &&
+        (!Number.isFinite(startSeconds) || startSeconds < 0 || startSeconds > Number.MAX_SAFE_INTEGER)) {
+      return jsonResponse({ ok: false, error: "Invalid playback position" }, 400);
     }
 
     // Strip URL #fragment from Referer (browsers never send fragments in HTTP Referer)
@@ -719,6 +724,9 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const targetUrl = proxiedUrl || url;
 
       const args: string[] = [...playerBaseArgs];
+      if (startSeconds !== undefined && !isTwitchLive && !isKickLive) {
+        args.push(`--start=${startSeconds.toFixed(3)}`, "--no-resume-playback");
+      }
       if (ytIpcId) {
         args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${ytIpcId}`);
       }

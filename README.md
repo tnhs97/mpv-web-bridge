@@ -49,6 +49,8 @@ Deno downloads and caches the ELD language detector on first use. Detection runs
 
 ### Playback
 
+Click the player pill to pause the browser video and continue in mpv at the current position. This also works with `Alt+M` on the current player. YouTube and Twitch VOD links use the player's position even if the URL contains an earlier timestamp. Live streams open without a seek. Thumbnail launches leave the current player alone. Embedded iframe players may open without pausing or transferring their position.
+
 - **Built-in native sites** *(YouTube, Twitch, Kick, Reddit, X/Twitter, Vimeo, Bilibili, NicoNico, Dailymotion, TikTok, Instagram, Facebook, SoundCloud, Rumble, Odysee)*: Click the player-anchored **▶ mpv** pill, hover any YouTube/Twitch/Kick thumbnail and click **▶ mpv**, or press `Alt+M`.
 - **Twitch + Chatterino7:** If Chatterino7 is installed, opening a Twitch live stream automatically opens that channel's chat and tiles video (left) and chat (right) side-by-side. Open Chatterino7 directly once first to sign in and save your theme/font settings.
 - **Other sites & embedded iframe players:** Open the Tampermonkey/Violentmonkey toolbar menu on the site and click **Enable ▶ mpv on `<domain>`** (stored locally in extension storage). Click Play inside the embedded player so the stream loads; once detected, click **▶ mpv (HLS)** / **▶ mpv (DASH)** / **▶ mpv (MP4)** or press `Alt+M`.

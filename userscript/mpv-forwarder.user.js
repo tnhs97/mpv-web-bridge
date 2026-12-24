@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.5.2
+// @version      2.6.0
 // @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -301,17 +301,38 @@
     el._timer = setTimeout(() => el.classList.remove("show"), isError ? 4000 : 2400);
   }
 
-  function pausePageVideos() {
-    document.querySelectorAll("video").forEach((v) => {
-      try {
-        if (!v.paused) v.pause();
-      } catch (_) {}
-    });
+  function pauseForHandoff() {
+    const anchor = findPlayerAnchor() || document.querySelector("video");
+    if (!anchor || anchor.tagName === "IFRAME") return;
+    const videos = anchor.tagName === "VIDEO" ? [anchor] : Array.from(anchor.querySelectorAll("video"));
+    const video = videos.find(v => !v.paused && !v.ended && v.getClientRects().length) ||
+      videos.find(v => v.getClientRects().length) || videos[0];
+    if (!video || video.ended) return;
+
+    const { currentTime, duration } = video;
+    if (!video.paused) video.pause();
+    if (!Number.isFinite(currentTime) || currentTime < 0 ||
+        !Number.isFinite(duration) || currentTime >= duration) return;
+
+    // Live DVR windows and ad players can also report finite durations.
+    const { hostname, pathname } = window.location;
+    if (isYouTubeHost(hostname) && video.closest(".ad-showing, .ad-interrupting, .ytp-live")) return;
+    if (isTwitchHost(hostname)) {
+      if (!/^\/videos\/\d+\/?$/.test(pathname) && !pathname.includes("/clip/") && !hostname.startsWith("clips.")) return;
+      if (document.querySelector('[data-a-target="video-ad-label"], [data-a-target="video-ad-countdown"]')) return;
+    }
+    if (isKickHost(hostname) && /^\/[^/]+\/?$/.test(pathname)) return;
+    return Math.round(currentTime * 1000) / 1000;
   }
 
   function setButtonState(newState) {
     btnState = newState;
     ensureFloatingButton();
+  }
+
+  function sendCurrentPlayer() {
+    const stream = !isNativeExtractorHost(location.hostname) && detectedStream;
+    sendToMpv(stream || location.href, { handoff: true });
   }
 
   function sendToMpv(target, options = {}) {
@@ -321,11 +342,16 @@
       return;
     }
     const isObj = typeof target === "object" && target !== null;
-    const url = isObj ? target.url : target;
+    let url = isObj ? target.url : target;
     if (!url || !/^https?:\/\//i.test(url)) return;
 
-    if (!options.skipPause) {
-      pausePageVideos();
+    const startSeconds = options.handoff ? pauseForHandoff() : undefined;
+    if (startSeconds !== undefined && !isObj && (isYouTubeHost(location.hostname) || isTwitchHost(location.hostname))) {
+      // An extractor may otherwise seek back to a timestamp from the original link.
+      const page = new URL(url);
+      for (const key of ["t", "start", "time_continue"]) page.searchParams.delete(key);
+      if (/^#t=/.test(page.hash)) page.hash = "";
+      url = page.href;
     }
     if (!options.fromThumb) {
       clearTimeout(stateResetTimer);
@@ -334,6 +360,7 @@
 
     const body = {
       url,
+      startSeconds,
       referer: isObj && target.referer ? target.referer : "",
       ua: isObj && target.ua ? target.ua : "",
     };
@@ -489,7 +516,6 @@
 
         sendToMpv(activeThumbUrl, {
           fromThumb: true,
-          skipPause: true,
           onSuccess() {
             btn.classList.remove("is-launching");
             btn.classList.add("is-sent");
@@ -686,24 +712,16 @@
       e.preventDefault();
       if (hoveredLink) {
         sendToMpv(hoveredLink);
-      } else if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
-        sendToMpv(detectedStream);
       } else if (btnState === "detecting") {
         showToast("Click Play inside the video player first to capture the new server URL");
       } else {
-        sendToMpv(window.location.href);
+        sendCurrentPlayer();
       }
     }
   });
 
   if (typeof GM_registerMenuCommand === "function") {
-    GM_registerMenuCommand("Play detected stream / page in mpv", () => {
-      if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
-        sendToMpv(detectedStream);
-      } else {
-        sendToMpv(window.location.href);
-      }
-    });
+    GM_registerMenuCommand("Play detected stream / page in mpv", sendCurrentPlayer);
   }
 
   function isSupportedNativePage() {
@@ -736,7 +754,8 @@
       if (r.width >= 200 && r.height >= 120) return sourceIframeEl;
     }
 
-    const nativeEl = document.querySelector("#movie_player, .video-player__container, .video-player");
+    const nativeEl = document.querySelector("ytd-reel-video-renderer[is-active] #movie_player") ||
+      document.querySelector('#movie_player, .video-player__container, .video-player, [data-a-target="video-player"]');
     if (nativeEl) {
       const r = nativeEl.getBoundingClientRect();
       if (r.width >= 200 && r.height >= 120) return nativeEl;
@@ -850,11 +869,7 @@
             showToast("Click Play inside the video player first so the new stream URL loads");
             return;
           }
-          if (detectedStream && !isNativeExtractorHost(window.location.hostname)) {
-            sendToMpv(detectedStream);
-          } else {
-            sendToMpv(window.location.href);
-          }
+          sendCurrentPlayer();
         });
         document.body.appendChild(btn);
       }
