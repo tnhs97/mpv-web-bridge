@@ -41,6 +41,14 @@ Lightweight Windows companion setup for streaming YouTube, Twitch, Kick, 15+ nat
 
 ## Usage
 
+### YouTube comment translation
+
+With BlinkTranslate installed at `%USERPROFILE%\Documents\softs\BlinkTranslate\blink-translate.exe`, the comments panel offers **Translate to English** on comments and replies detected as non-English. For another location, set `BLINK_TRANSLATE_EXE` to the full CLI path and restart the bridge.
+
+Deno downloads and caches the ELD language detector on first use. Detection runs locally and can miss short or mixed-language comments. Clicking the button sends only the selected text through BlinkTranslate using its saved model and proxy settings. **Show original** and **Show English** switch between versions without another request.
+
+### Playback
+
 - **Built-in native sites** *(YouTube, Twitch, Kick, Reddit, X/Twitter, Vimeo, Bilibili, NicoNico, Dailymotion, TikTok, Instagram, Facebook, SoundCloud, Rumble, Odysee)*: Click the player-anchored **▶ mpv** pill, hover any YouTube/Twitch/Kick thumbnail and click **▶ mpv**, or press `Alt+M`.
 - **Twitch + Chatterino7:** If Chatterino7 is installed, opening a Twitch live stream automatically opens that channel's chat and tiles video (left) and chat (right) side-by-side. Open Chatterino7 directly once first to sign in and save your theme/font settings.
 - **Other sites & embedded iframe players:** Open the Tampermonkey/Violentmonkey toolbar menu on the site and click **Enable ▶ mpv on `<domain>`** (stored locally in extension storage). Click Play inside the embedded player so the stream loads; once detected, click **▶ mpv (HLS)** / **▶ mpv (DASH)** / **▶ mpv (MP4)** or press `Alt+M`.

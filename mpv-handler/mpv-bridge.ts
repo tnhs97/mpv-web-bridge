@@ -7,6 +7,7 @@ import {
   renderYouTubeCommentsHtml,
   seekMpvViaPipe,
 } from "./yt-comments.ts";
+import { blinkExecutable, isNonEnglish, translateComment } from "./comment-translation.ts";
 
 const HOST = "127.0.0.1";
 const PORT = 47832;
@@ -617,7 +618,33 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
     const c = reqUrl.searchParams.get("c") || undefined;
     const sort = reqUrl.searchParams.get("sort") === "new" ? "new" : "top";
     const result = await fetchYouTubeComments(v, mpvDir, c, sort);
+    if (blinkExecutable()) {
+      try {
+        for (const comment of result.comments) {
+          comment.canTranslate = await isNonEnglish(comment.text);
+        }
+      } catch (err) {
+        logLine(`Comment language detection failed: ${err}`);
+      }
+    }
     return jsonResponse(result as unknown as Record<string, unknown>, result.ok ? 200 : 502);
+  }
+
+  if (req.method === "POST" && pathname === "/yt/comments/translate") {
+    if (req.headers.get("origin") !== LOCAL_BASE || reqUrl.origin !== LOCAL_BASE) {
+      return jsonResponse({ ok: false }, 403);
+    }
+    const size = Number(req.headers.get("content-length"));
+    if (!size || size > 65536) return jsonResponse({ ok: false }, 413);
+    const body = await req.json().catch(() => null);
+    if (typeof body?.text !== "string" || !body.text.trim()) return jsonResponse({ ok: false }, 400);
+    const exe = blinkExecutable();
+    if (!exe) return jsonResponse({ ok: false }, 503);
+    try {
+      return jsonResponse({ ok: true, translation: await translateComment(exe, body.text) });
+    } catch {
+      return jsonResponse({ ok: false }, 502);
+    }
   }
 
   if (req.method === "POST" && pathname === "/yt/seek") {

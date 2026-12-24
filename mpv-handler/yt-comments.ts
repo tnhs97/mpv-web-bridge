@@ -12,6 +12,7 @@ export interface YtComment {
   isHearted: boolean;
   isCreator: boolean;
   replyToken?: string;
+  canTranslate?: boolean;
 }
 
 export interface YtCommentsResponse {
@@ -572,6 +573,7 @@ export function renderYouTubeCommentsHtml(videoId: string, ipcId: string): strin
   .ts-btn:hover { background: rgba(62, 166, 255, 0.28); text-decoration: underline; }
   .c-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
     margin-top: 5px;
@@ -766,6 +768,41 @@ function renderCommentNode(c) {
     const likes = document.createElement("span");
     likes.textContent = "👍 " + c.likes;
     foot.appendChild(likes);
+  }
+
+  if (c.canTranslate) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "reply-toggle";
+    button.textContent = "Translate to English";
+    let translation = "";
+    let showingEnglish = false;
+    button.addEventListener("click", async () => {
+      if (!translation) {
+        button.disabled = true;
+        button.textContent = "Translating...";
+        try {
+          const res = await fetch("/yt/comments/translate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: c.text }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.translation) throw new Error();
+          translation = data.translation;
+        } catch {
+          showToast("Translation failed. Check BlinkTranslate and its proxy.");
+          button.textContent = "Retry translation";
+          return;
+        } finally {
+          button.disabled = false;
+        }
+      }
+      showingEnglish = !showingEnglish;
+      text.replaceChildren(buildTextWithTimestamps(showingEnglish ? translation : c.text));
+      button.textContent = showingEnglish ? "Show original" : "Show English";
+    });
+    foot.appendChild(button);
   }
 
   if (c.replyToken && c.replyCount > 0) {
