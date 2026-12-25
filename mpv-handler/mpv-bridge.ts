@@ -8,9 +8,10 @@ import {
   seekMpvViaPipe,
 } from "./yt-comments.ts";
 import { blinkExecutable, isNonEnglish, translateComment } from "./comment-translation.ts";
+import { YoutubeCache } from "./youtube-cache.ts";
 
 const HOST = "127.0.0.1";
-const PORT = 47832;
+const PORT = Number(Deno.env.get("MPV_BRIDGE_PORT") || 47832);
 const LOCAL_BASE = `http://${HOST}:${PORT}`;
 
 const scriptUrl = new URL(import.meta.url);
@@ -50,6 +51,8 @@ function logLine(msg: string) {
 }
 
 const { mpvExe, mpvDir } = resolveMpv();
+const youtube = new YoutubeCache(mpvDir, scriptDir, PORT);
+const launching = new Map<string, symbol>();
 logLine(`Bridge starting on ${HOST}:${PORT} | mpvExe=${mpvExe}`);
 
 const RESERVED_TWITCH = new Set([
@@ -594,11 +597,37 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
   const { pathname } = reqUrl;
 
   if (req.method === "GET" && pathname === "/health") {
-    return jsonResponse({ ok: true, mpv: mpvExe, exists: fileExists(mpvExe) });
+    return jsonResponse({ ok: true, mpv: mpvExe, exists: fileExists(mpvExe), youtube: youtube.status() });
+  }
+
+  // Allow upgrading the userscript locally, including before a GitHub release.
+  if (req.method === "GET" && pathname === "/mpv-forwarder.user.js") {
+    const path = parentDir + "\\userscript\\mpv-forwarder.user.js";
+    if (!fileExists(path)) return new Response("Userscript missing", { status: 404 });
+    return new Response(await Deno.readTextFile(path), {
+      headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store",
+        "Cross-Origin-Resource-Policy": "same-origin" },
+    });
   }
 
   if (req.method === "GET" && pathname.startsWith("/hls/")) {
     return handleHlsProxy(reqUrl);
+  }
+
+  if (req.method === "POST" && pathname === "/yt/claim") {
+    return youtube.claim(req);
+  }
+
+  if (req.method === "POST" && pathname === "/yt/prefetch") {
+    const bytes = Number(req.headers.get("content-length"));
+    if (req.headers.get("x-mpv-bridge") !== "1" || !bytes || bytes > 256)
+      return new Response(null, {status:403});
+    const data = await req.json().catch(() => null);
+    const id = data?.videoId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(id))
+      return new Response(null, {status:400});
+    youtube.prefetch(id, data.hover === true);
+    return new Response(null, {status:204});
   }
 
   if (req.method === "GET" && pathname === "/yt/comments") {
@@ -694,6 +723,13 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const isTwitchLive = twitchChannel !== null;
       const isKickLive = !isTwitchLive && isKickLiveUrl(url);
       const ytVideoId = !isTwitchLive && !isKickLive ? extractYouTubeVideoId(url) : null;
+      const launch = Symbol();
+      if (ytVideoId) {
+        if (launching.has(ytVideoId)) return jsonResponse({ok:true, duplicate:true});
+        launching.set(ytVideoId, launch);
+      }
+      const youtubeArgs: string[] = [];
+      const env = ytVideoId ? youtube.launch(ytVideoId, url, youtubeArgs) : undefined;
 
       const chatPid = twitchChannel ? launchChatterino(twitchChannel) : null;
       const ytIpcId = ytVideoId ? `yt_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
@@ -723,7 +759,7 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       const proxiedUrl = await maybeCreateDisguisedHlsProxy(url, referer, ua);
       const targetUrl = proxiedUrl || url;
 
-      const args: string[] = [...playerBaseArgs];
+      const args: string[] = [...playerBaseArgs, ...youtubeArgs];
       if (startSeconds !== undefined && !isTwitchLive && !isKickLive) {
         args.push(`--start=${startSeconds.toFixed(3)}`, "--no-resume-playback");
       }
@@ -744,11 +780,19 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
       logLine(`Launching mpv: ${mpvExe} ${args.join(" ")}`);
       const child = new Deno.Command(mpvExe, {
         args,
+        env,
         cwd: mpvDir,
         stdout: "null",
         stderr: "null",
       }).spawn();
       const mpvPid = child.pid;
+      if (ytVideoId) {
+        const unlock = () => {
+          if (launching.get(ytVideoId) === launch) launching.delete(ytVideoId);
+        };
+        const timer = setTimeout(unlock, 12000);
+        child.status.then(() => { clearTimeout(timer); unlock(); });
+      }
       child.unref();
       if (chatPid !== null) {
         tileSideBySide(mpvPid, chatPid, "chatterino", "");
@@ -763,6 +807,8 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
         comments: ytWinPid !== null,
       });
     } catch (err) {
+      const id = extractYouTubeVideoId(url);
+      if (id) launching.delete(id);
       logLine(`Launch failed: ${String(err)}`);
       return jsonResponse({ ok: false, error: String(err) }, 500);
     }

@@ -1,5 +1,6 @@
 *.exe
 *.dll
+mpv-handler/youtube-cache.pdb
 *.log
 *.tmp
 .DS_Store

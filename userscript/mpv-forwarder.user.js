@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.6.0
+// @version      2.7.0
 // @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -330,6 +330,61 @@
     ensureFloatingButton();
   }
 
+  // Only visible watch pages and deliberate pill hovers speculate. Never send
+  // a page URL, cookies or a timestamp with a background request.
+  let navigationTimer, hoverTimer, currentWatchId;
+  const recentlyRequested = new Map();
+
+  function watchId(url) {
+    const page = new URL(url);
+    if (!isYouTubeHost(page.hostname) || page.pathname !== "/watch") return null;
+    const id = page.searchParams.get("v");
+    return /^[\w-]{11}$/.test(id || "") ? id : null;
+  }
+
+  function prefetch(id, hover = false) {
+    if (!id || document.hidden || typeof GM_xmlhttpRequest !== "function") return;
+    const key = hover ? "hover-" + id : id;
+    if (Date.now() - (recentlyRequested.get(key) || 0) < 60000) return;
+    if (id === watchId(location.href) &&
+        document.querySelector("#movie_player.ytp-live, #movie_player.ytp-offline, ytd-watch-flexy[is-live]")) return;
+    recentlyRequested.set(key, Date.now());
+    if (recentlyRequested.size > 16) recentlyRequested.delete(recentlyRequested.keys().next().value);
+    GM_xmlhttpRequest({
+      method: "POST", url: "http://127.0.0.1:47832/yt/prefetch",
+      headers: { "Content-Type": "application/json", "X-MPV-Bridge": "1" },
+      data: JSON.stringify({ videoId: id, hover }), timeout: 2000,
+    });
+  }
+
+  function scheduleWatch() {
+    const id = watchId(location.href);
+    if (currentWatchId === id && !document.hidden) return;
+    clearTimeout(navigationTimer);
+    currentWatchId = document.hidden ? null : id;
+    if (currentWatchId) navigationTimer = setTimeout(() => {
+      if (id === watchId(location.href)) prefetch(id);
+    }, 650);
+  }
+
+  function onPillHover(btn, getUrl) {
+    if (!isYouTubeHost(location.hostname)) return;
+    btn.addEventListener("mouseenter", () => {
+      const url = getUrl();
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => {
+        if (url && url === getUrl() && btn.matches(":hover")) prefetch(watchId(url), true);
+      }, 180);
+    });
+    btn.addEventListener("mouseleave", () => clearTimeout(hoverTimer));
+  }
+
+  if (isYouTubeHost(location.hostname)) {
+    window.addEventListener("DOMContentLoaded", scheduleWatch);
+    window.addEventListener("yt-navigate-finish", scheduleWatch);
+    document.addEventListener("visibilitychange", scheduleWatch);
+  }
+
   function sendCurrentPlayer() {
     const stream = !isNativeExtractorHost(location.hostname) && detectedStream;
     sendToMpv(stream || location.href, { handoff: true });
@@ -344,6 +399,8 @@
     const isObj = typeof target === "object" && target !== null;
     let url = isObj ? target.url : target;
     if (!url || !/^https?:\/\//i.test(url)) return;
+    clearTimeout(hoverTimer);
+    if (isYouTubeHost(location.hostname) && watchId(url) === currentWatchId) clearTimeout(navigationTimer);
 
     const startSeconds = options.handoff ? pauseForHandoff() : undefined;
     if (startSeconds !== undefined && !isObj && (isYouTubeHost(location.hostname) || isTwitchHost(location.hostname))) {
@@ -498,6 +555,7 @@
     if (!btn) {
       btn = document.createElement("button");
       btn.id = "mpv-thumb-btn";
+      onPillHover(btn, () => activeThumbUrl);
       btn.type = "button";
       btn.title = "Play this video in mpv";
       setButtonNodes(btn, null, "▶ mpv");
@@ -863,6 +921,7 @@
       if (!btn) {
         btn = document.createElement("button");
         btn.id = "mpv-forwarder-btn";
+        onPillHover(btn, () => location.href);
         btn.type = "button";
         btn.addEventListener("click", () => {
           if (btnState === "detecting") {
@@ -1018,6 +1077,7 @@
   setInterval(() => {
     if (window.location.href !== lastHref) {
       lastHref = window.location.href;
+      if (isYouTubeHost(location.hostname)) scheduleWatch();
       detectedStream = null;
       sourceIframeEl = null;
       trackedPlayerIframe = null;
