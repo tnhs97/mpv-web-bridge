@@ -57,9 +57,9 @@ const activeYtIpcIds = new Set<string>();
 logLine(`Bridge starting on ${HOST}:${PORT} | mpvExe=${mpvExe}`);
 
 const RESERVED_TWITCH = new Set([
-  "directory", "videos", "downloads", "jobs", "p", "settings",
-  "subscriptions", "inventory", "wallet", "drops", "search",
-  "turbo", "login", "signup", "moderator", "popout",
+  "directory", "following", "browse", "videos", "downloads", "jobs", "p", "u",
+  "settings", "subscriptions", "inventory", "wallet", "drops", "search",
+  "turbo", "login", "signup", "moderator", "popout", "messages", "friends",
 ]);
 
 const RESERVED_KICK = new Set([
@@ -292,7 +292,7 @@ function looksLikeHlsCandidate(url: string, referer: string): boolean {
   if (!referer) return false;
   try {
     const host = new URL(url).hostname.toLowerCase();
-    if (/(?:^|\.)(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|vimeo\.com|reddit\.com|x\.com|twitter\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com|tiktok\.com|instagram\.com|facebook\.com|soundcloud\.com|rumble\.com|odysee\.com)$/.test(host)) {
+    if (/(?:^|\.)(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|vimeo\.com|reddit\.com|v\.redd\.it|x\.com|twitter\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|soundcloud\.com|rumble\.com|odysee\.com)$/.test(host)) {
       return false;
     }
   } catch {

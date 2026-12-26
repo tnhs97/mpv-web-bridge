@@ -688,7 +688,7 @@
   }
 
   const TWITCH_RESERVED = new Set([
-    "directory", "following", "browse", "downloads", "jobs", "p", "u",
+    "directory", "following", "browse", "videos", "downloads", "jobs", "p", "u",
     "settings", "subscriptions", "inventory", "wallet", "drops", "search",
     "turbo", "login", "signup", "moderator", "popout", "messages", "friends",
   ]);

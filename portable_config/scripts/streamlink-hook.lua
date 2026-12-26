@@ -5,10 +5,11 @@ local mp = require("mp")
 local msg = require("mp.msg")
 
 local reserved_paths = {
-    directory = true, videos = true, downloads = true, jobs = true,
-    p = true, settings = true, subscriptions = true, inventory = true,
-    wallet = true, drops = true, search = true, turbo = true,
-    login = true, signup = true, moderator = true, popout = true,
+    directory = true, following = true, browse = true, videos = true,
+    downloads = true, jobs = true, p = true, u = true, settings = true,
+    subscriptions = true, inventory = true, wallet = true, drops = true,
+    search = true, turbo = true, login = true, signup = true,
+    moderator = true, popout = true, messages = true, friends = true,
 }
 
 local function is_twitch_live_url(url)
