@@ -86,6 +86,18 @@
     }
 
     if (!isAllowed) return;
+  } else {
+    if (getUserWhitelist().length === 0) return;
+    let topHost = "";
+    try {
+      const anc = window.location.ancestorOrigins;
+      if (anc && anc.length > 0) {
+        topHost = new URL(anc[anc.length - 1]).hostname;
+      } else if (document.referrer && window.parent === window.top) {
+        topHost = new URL(document.referrer).hostname;
+      }
+    } catch (_) {}
+    if (topHost && !isUserWhitelisted(topHost)) return;
   }
 
   const MEDIA_PATH_RE = /\.(?:m3u8|mpd|mp4|webm)$/i;
@@ -178,6 +190,39 @@
       }
     }
 
+    async function readManifestHead(res, maxBytes = 4096) {
+      const cloned = res.clone();
+      if (cloned.body && typeof cloned.body.getReader === "function") {
+        const reader = cloned.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+          while (total < maxBytes) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              const remaining = maxBytes - total;
+              chunks.push(value.byteLength > remaining ? value.subarray(0, remaining) : value);
+              total += Math.min(value.byteLength, remaining);
+            }
+          }
+        } finally {
+          reader.cancel().catch(() => {});
+        }
+        if (total === 0) return "";
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.byteLength;
+        }
+        return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+      }
+      const cl = Number((cloned.headers && cloned.headers.get("content-length")) || 0);
+      if (cl > 0 && cl > 512 * 1024) return "";
+      return (await cloned.text()).slice(0, maxBytes);
+    }
+
     // Hook page fetch & XHR to catch disguised/extensionless HLS (#EXTM3U) and DASH (<MPD) manifests
     const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     try {
@@ -195,7 +240,9 @@
                 !ct ||
                 classifyMedia(res.url) !== null;
               if (!maybeManifest || (cl > 0 && cl > 512 * 1024)) return;
-              res.clone().text().then((txt) => inspectManifestContent(res.url, ct, txt)).catch(() => {});
+              readManifestHead(res, 4096)
+                .then((txt) => inspectManifestContent(res.url, ct, txt))
+                .catch(() => {});
             } catch (_) {}
           }).catch(() => {});
           return p;
@@ -257,12 +304,39 @@
       });
     }
 
+    let videoScanTimer = null;
+    function scheduleScanVideoTags() {
+      if (videoScanTimer !== null) return;
+      videoScanTimer = setTimeout(() => {
+        videoScanTimer = null;
+        scanVideoTags();
+      }, 100);
+    }
+
+    function mutationTouchesMedia(mutations) {
+      for (const m of mutations) {
+        if (m.type === "attributes") {
+          const tag = m.target && m.target.tagName;
+          if (tag === "VIDEO" || tag === "SOURCE") return true;
+        } else if (m.addedNodes) {
+          for (const node of m.addedNodes) {
+            if (!node || node.nodeType !== 1) continue;
+            if (node.tagName === "VIDEO" || node.tagName === "SOURCE") return true;
+            if (node.querySelector && node.querySelector("video, source")) return true;
+          }
+        }
+      }
+      return false;
+    }
+
     document.addEventListener("loadstart", scanVideoTags, true);
     document.addEventListener("loadedmetadata", scanVideoTags, true);
 
     window.addEventListener("DOMContentLoaded", () => {
       scanVideoTags();
-      const mo = new MutationObserver(scanVideoTags);
+      const mo = new MutationObserver((mutations) => {
+        if (mutationTouchesMedia(mutations)) scheduleScanVideoTags();
+      });
       mo.observe(document.documentElement, {
         childList: true,
         subtree: true,
