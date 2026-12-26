@@ -53,6 +53,7 @@ function logLine(msg: string) {
 const { mpvExe, mpvDir } = resolveMpv();
 const youtube = new YoutubeCache(mpvDir, scriptDir, PORT);
 const launching = new Map<string, symbol>();
+const activeYtIpcIds = new Set<string>();
 logLine(`Bridge starting on ${HOST}:${PORT} | mpvExe=${mpvExe}`);
 
 const RESERVED_TWITCH = new Set([
@@ -643,8 +644,17 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
   }
 
   if (req.method === "GET" && pathname === "/yt/comments/api") {
+    if (req.headers.get("x-mpv-bridge") !== "1") {
+      return jsonResponse({ ok: false, error: "Forbidden" }, 403);
+    }
     const v = reqUrl.searchParams.get("v") || "";
     const c = reqUrl.searchParams.get("c") || undefined;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(v)) {
+      return jsonResponse({ ok: false, error: "Invalid video ID" }, 400);
+    }
+    if (c && c.length > 4096) {
+      return jsonResponse({ ok: false, error: "Continuation token too long" }, 400);
+    }
     const sort = reqUrl.searchParams.get("sort") === "new" ? "new" : "top";
     const result = await fetchYouTubeComments(v, mpvDir, c, sort);
     if (blinkExecutable()) {
@@ -677,9 +687,27 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
   }
 
   if (req.method === "POST" && pathname === "/yt/seek") {
+    if (req.headers.get("origin") !== LOCAL_BASE || reqUrl.origin !== LOCAL_BASE) {
+      return jsonResponse({ ok: false }, 403);
+    }
+    const contentLength = req.headers.get("content-length");
+    if (contentLength !== null) {
+      const size = Number(contentLength);
+      if (!Number.isFinite(size) || size <= 0 || size > 1024) {
+        return jsonResponse({ ok: false }, 413);
+      }
+    }
     try {
-      const body = (await req.json()) as { ipc?: string; seconds?: number };
-      const ok = await seekMpvViaPipe(String(body.ipc || ""), Number(body.seconds));
+      const raw = await req.text();
+      if (!raw || raw.length > 1024) {
+        return jsonResponse({ ok: false }, 413);
+      }
+      const body = JSON.parse(raw) as { ipc?: string; seconds?: number };
+      const ipcId = typeof body?.ipc === "string" ? body.ipc : "";
+      if (!ipcId || !activeYtIpcIds.has(ipcId)) {
+        return jsonResponse({ ok: false }, 404);
+      }
+      const ok = await seekMpvViaPipe(ipcId, Number(body.seconds));
       return jsonResponse({ ok });
     } catch {
       return jsonResponse({ ok: false }, 400);
@@ -786,12 +814,17 @@ Deno.serve({ hostname: HOST, port: PORT }, async (req: Request) => {
         stderr: "null",
       }).spawn();
       const mpvPid = child.pid;
-      if (ytVideoId) {
+      if (ytIpcId) activeYtIpcIds.add(ytIpcId);
+      if (ytVideoId || ytIpcId) {
         const unlock = () => {
-          if (launching.get(ytVideoId) === launch) launching.delete(ytVideoId);
+          if (ytVideoId && launching.get(ytVideoId) === launch) launching.delete(ytVideoId);
         };
-        const timer = setTimeout(unlock, 12000);
-        child.status.then(() => { clearTimeout(timer); unlock(); });
+        const timer = ytVideoId ? setTimeout(unlock, 12000) : null;
+        child.status.then(() => {
+          if (timer !== null) clearTimeout(timer);
+          unlock();
+          if (ytIpcId) activeYtIpcIds.delete(ytIpcId);
+        });
       }
       child.unref();
       if (chatPid !== null) {

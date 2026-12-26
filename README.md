@@ -196,7 +196,7 @@ flowchart TD
 
 ### Local API and privacy
 
-The bridge binds to IPv4 loopback. `POST /play` and `POST /yt/prefetch` require `X-MPV-Bridge: 1`. Local programs can set this header. Keep the service local. The launcher grants Deno network, subprocess, environment and filesystem access.
+The bridge binds to IPv4 loopback. `POST /play`, `POST /yt/prefetch` and `GET /yt/comments/api` require `X-MPV-Bridge: 1`, and `POST /yt/seek` and `POST /yt/comments/translate` require a same-origin `Origin` header. Local programs can set these headers. Keep the service local. The launcher grants Deno network, subprocess, environment and filesystem access.
 
 <details>
 <summary>HTTP routes and request fields</summary>

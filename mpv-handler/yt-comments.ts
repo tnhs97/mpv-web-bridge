@@ -282,7 +282,11 @@ function parseInnerTubeCommentsPage(data: any): {
   return { comments, nextContinuation, sortTokens };
 }
 
-async function fetchViaYtDlpFallback(
+const YT_DLP_FALLBACK_TIMEOUT_MS = 15_000;
+const YT_DLP_FALLBACK_MAX_CONCURRENT = 2;
+const ytDlpFallbackInFlight = new Map<string, Promise<YtCommentsResponse>>();
+
+async function runYtDlpFallback(
   videoId: string,
   mpvDir: string,
   sort: "top" | "new" = "top",
@@ -301,6 +305,7 @@ async function fetchViaYtDlpFallback(
       cwd: mpvDir,
       stdout: "piped",
       stderr: "null",
+      signal: AbortSignal.timeout(YT_DLP_FALLBACK_TIMEOUT_MS),
     }).output();
     if (!out.success) {
       return { ok: false, videoId, comments: [], error: "yt-dlp failed to fetch comments" };
@@ -335,6 +340,29 @@ async function fetchViaYtDlpFallback(
   } catch (err) {
     return { ok: false, videoId, comments: [], error: String(err) };
   }
+}
+
+function fetchViaYtDlpFallback(
+  videoId: string,
+  mpvDir: string,
+  sort: "top" | "new" = "top",
+): Promise<YtCommentsResponse> {
+  const key = `${videoId}:${sort}`;
+  const existing = ytDlpFallbackInFlight.get(key);
+  if (existing) return existing;
+  if (ytDlpFallbackInFlight.size >= YT_DLP_FALLBACK_MAX_CONCURRENT) {
+    return Promise.resolve({
+      ok: false,
+      videoId,
+      comments: [],
+      error: "Too many comment fallback requests in progress",
+    });
+  }
+  const job = runYtDlpFallback(videoId, mpvDir, sort).finally(() => {
+    ytDlpFallbackInFlight.delete(key);
+  });
+  ytDlpFallbackInFlight.set(key, job);
+  return job;
 }
 
 export async function fetchYouTubeComments(
@@ -404,7 +432,10 @@ export async function seekMpvViaPipe(ipcId: string, seconds: number): Promise<bo
       file.close();
     }
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof Deno.errors.NotFound) {
+      return false;
+    }
     // Fallback to .NET NamedPipeClientStream via PowerShell if needed
   }
 
@@ -819,7 +850,9 @@ function renderCommentNode(c) {
       }
       toggle.textContent = "Loading replies...";
       try {
-        const res = await fetch("/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&c=" + encodeURIComponent(c.replyToken));
+        const res = await fetch("/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&c=" + encodeURIComponent(c.replyToken), {
+          headers: { "X-MPV-Bridge": "1" },
+        });
         const data = await res.json();
         repliesBox = document.createElement("div");
         repliesBox.className = "replies";
@@ -867,7 +900,9 @@ async function loadComments(continuation = null, append = false, sort = currentS
   try {
     let apiUrl = "/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&sort=" + encodeURIComponent(sort);
     if (continuation) apiUrl += "&c=" + encodeURIComponent(continuation);
-    const res = await fetch(apiUrl);
+    const res = await fetch(apiUrl, {
+      headers: { "X-MPV-Bridge": "1" },
+    });
     const data = await res.json();
 
     if (data.title) {
