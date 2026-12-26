@@ -949,16 +949,25 @@
     }
   }
 
+  function applyButtonPosition(btn, top, left, right, bottom) {
+    const prev = btn._mpvPos;
+    if (prev && prev.top === top && prev.left === left && prev.right === right && prev.bottom === bottom) {
+      return;
+    }
+    btn._mpvPos = { top, left, right, bottom };
+    btn.style.right = right;
+    btn.style.bottom = bottom;
+    btn.style.top = top;
+    btn.style.left = left;
+  }
+
   function positionButton() {
     const btn = document.getElementById("mpv-forwarder-btn");
     if (!btn || btn.style.display === "none") return;
 
     const anchor = findPlayerAnchor();
     if (!anchor) {
-      btn.style.top = "";
-      btn.style.left = "";
-      btn.style.right = "18px";
-      btn.style.bottom = "18px";
+      applyButtonPosition(btn, "", "", "18px", "18px");
       return;
     }
 
@@ -979,10 +988,7 @@
     let left = rect.right - btnW;
     left = Math.max(margin, Math.min(left, window.innerWidth - btnW - margin));
 
-    btn.style.right = "auto";
-    btn.style.bottom = "auto";
-    btn.style.top = `${Math.round(top)}px`;
-    btn.style.left = `${Math.round(left)}px`;
+    applyButtonPosition(btn, `${Math.round(top)}px`, `${Math.round(left)}px`, "auto", "auto");
   }
 
   function ensureFloatingButton() {
@@ -1135,16 +1141,27 @@
   window.addEventListener("scroll", () => { positionButton(); hideThumbButton(); }, { passive: true });
   window.addEventListener("resize", () => { positionButton(); hideThumbButton(); }, { passive: true });
 
+  let serverSwitchTimer = null;
+  function scheduleServerSwitchCheck() {
+    if (serverSwitchTimer !== null) return;
+    serverSwitchTimer = setTimeout(() => {
+      serverSwitchTimer = null;
+      checkPlayerServerSwitch();
+    }, 150);
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
     ensureFloatingButton();
-    checkPlayerServerSwitch();
-    const mo = new MutationObserver(() => checkPlayerServerSwitch());
-    mo.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["src"],
-    });
+    if (!isNativeExtractorHost(window.location.hostname)) {
+      checkPlayerServerSwitch();
+      const mo = new MutationObserver(scheduleServerSwitchCheck);
+      mo.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["src"],
+      });
+    }
   });
 
   let lastHref = window.location.href;
@@ -1158,7 +1175,7 @@
       trackedPlayerSrc = "";
       btnState = "idle";
       ensureFloatingButton();
-    } else {
+    } else if (!document.hidden) {
       checkPlayerServerSwitch();
       positionButton();
     }
