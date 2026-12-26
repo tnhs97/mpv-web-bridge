@@ -4,6 +4,7 @@ import {
   getTwitchChannel,
   isKickLiveUrl,
   RESERVED_TWITCH,
+  resolveTileCommand,
 } from "./mpv-bridge.ts";
 import { HlsProxy } from "./hls-proxy.ts";
 
@@ -253,4 +254,26 @@ Deno.test("buildTileArgs forwards MinMpvStartUtcMs and MinChatStartUtcMs for Str
   assertEq(ytArgs.includes("-ChatTitle"), true);
   assertEq(ytArgs.includes("-MinMpvStartUtcMs"), false);
   assertEq(ytArgs.includes("-MinChatStartUtcMs"), false);
+});
+
+Deno.test("resolveTileCommand prefers native tile-windows.exe and falls back to tile-windows.ps1", () => {
+  const opts = {
+    mpvPid: 0,
+    chatPid: 1234,
+    chatProcName: "chatterino",
+    minMpvStartUtcMs: 1700000005000,
+    minChatStartUtcMs: 1700000004000,
+  };
+  const nativeCmd = resolveTileCommand("C:\\mpv", opts, (p) => p.endsWith("tile-windows.exe"));
+  if (!nativeCmd) throw new Error("expected native command");
+  assertEq(nativeCmd.exe, "C:\\mpv\\tile-windows.exe");
+  assertEq(nativeCmd.args.includes("--min-mpv-start-ms"), true);
+  assertEq(nativeCmd.args[nativeCmd.args.indexOf("--min-mpv-start-ms") + 1], "1700000005000");
+
+  const psCmd = resolveTileCommand("C:\\mpv", opts, (p) => p.endsWith("tile-windows.ps1"));
+  if (!psCmd) throw new Error("expected powershell fallback");
+  assertEq(psCmd.exe, "powershell.exe");
+  assertEq(psCmd.args.includes("-MinMpvStartUtcMs"), true);
+
+  assertEq(resolveTileCommand("C:\\mpv", opts, () => false), null);
 });

@@ -233,7 +233,7 @@ Run `.\mpv-handler\uninstall-autostart.bat` to remove the sign-in entry. It leav
 
 ## Development
 
-[Userscript](userscript/mpv-forwarder.user.js) · [HTTP bridge](mpv-handler/mpv-bridge.ts) · [HLS proxy](mpv-handler/hls-proxy.ts) · [YouTube cache](mpv-handler/youtube-cache.ts) · [Adapter](mpv-handler/youtube_cache.rs) · [Retry hook](mpv-handler/youtube-retry.lua) · [Comments](mpv-handler/yt-comments.ts) · [Translation](mpv-handler/comment-translation.ts) · [Window placement](mpv-handler/tile-windows.ps1)
+[Userscript](userscript/mpv-forwarder.user.js) · [HTTP bridge](mpv-handler/mpv-bridge.ts) · [HLS proxy](mpv-handler/hls-proxy.ts) · [YouTube cache](mpv-handler/youtube-cache.ts) · [Adapter](mpv-handler/youtube_cache.rs) · [Retry hook](mpv-handler/youtube-retry.lua) · [Comments](mpv-handler/yt-comments.ts) · [Translation](mpv-handler/comment-translation.ts) · [Window placement (Rust)](mpv-handler/tile_windows.rs) · [Window placement (PowerShell fallback)](mpv-handler/tile-windows.ps1)
 
 From the repository root in the recommended layout, run the checks below. The first language-detection test may download ELD. Node is only needed for the JavaScript syntax check, offline replay tests and browser benchmark.
 

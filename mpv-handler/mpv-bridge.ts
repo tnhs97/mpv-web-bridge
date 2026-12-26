@@ -180,16 +180,47 @@ export function buildTileArgs(tilerPath: string, opts: TileOptions): string[] {
   return args;
 }
 
+export function buildNativeTileArgs(opts: TileOptions): string[] {
+  const args = [
+    "--mpv-pid", String(opts.mpvPid),
+    "--chat-pid", String(opts.chatPid),
+    "--chat-proc", opts.chatProcName ?? "chatterino",
+  ];
+  if (opts.chatTitle) args.push("--chat-title", opts.chatTitle);
+  if (opts.minMpvStartUtcMs && opts.minMpvStartUtcMs > 0) {
+    args.push("--min-mpv-start-ms", String(opts.minMpvStartUtcMs));
+  }
+  if (opts.minChatStartUtcMs && opts.minChatStartUtcMs > 0) {
+    args.push("--min-chat-start-ms", String(opts.minChatStartUtcMs));
+  }
+  return args;
+}
+
+export function resolveTileCommand(
+  dir: string,
+  opts: TileOptions,
+  existsFn: (p: string) => boolean = fileExists,
+): { exe: string; args: string[] } | null {
+  const nativeTiler = `${dir}\\tile-windows.exe`;
+  if (existsFn(nativeTiler)) {
+    return { exe: nativeTiler, args: buildNativeTileArgs(opts) };
+  }
+  const psTiler = `${dir}\\tile-windows.ps1`;
+  if (existsFn(psTiler)) {
+    return { exe: "powershell.exe", args: buildTileArgs(psTiler, opts) };
+  }
+  return null;
+}
+
 function tileSideBySide(
   opts: TileOptions,
   logLine: (msg: string) => void = defaultLogLine,
 ) {
-  const tiler = `${scriptDir}\\tile-windows.ps1`;
-  if (!fileExists(tiler)) return;
+  const cmd = resolveTileCommand(scriptDir, opts);
+  if (!cmd) return;
   try {
-    const args = buildTileArgs(tiler, opts);
-    const child = new Deno.Command("powershell.exe", {
-      args,
+    const child = new Deno.Command(cmd.exe, {
+      args: cmd.args,
       cwd: scriptDir,
       stdout: "null",
       stderr: "null",
