@@ -2,6 +2,7 @@ import {
   appendLogFile,
   buildTileArgs,
   createBridgeHandler,
+  findOnPath,
   getTwitchChannel,
   isKickLiveUrl,
   redactUrlsInLog,
@@ -319,4 +320,14 @@ Deno.test("resolvePort validates 1..65535 and falls back to 47832", () => {
   assertEq(resolvePort("70000"), 47832);
   assertEq(resolvePort("not-a-port"), 47832);
   assertEq(resolvePort("-5"), 47832);
+});
+
+Deno.test("findOnPath resolves executables directly from PATH without spawning where", () => {
+  const found = findOnPath(
+    ["streamlink.exe", "streamlink.cmd"],
+    'C:\\Windows;"C:\\Program Files\\Streamlink\\bin\\";C:\\Tools',
+    (p) => p === "C:\\Program Files\\Streamlink\\bin\\streamlink.exe",
+  );
+  assertEq(found, "C:\\Program Files\\Streamlink\\bin\\streamlink.exe");
+  assertEq(findOnPath(["streamlink.exe"], "C:\\Windows", () => false), null);
 });

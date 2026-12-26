@@ -290,17 +290,24 @@ function tileSideBySide(
   }
 }
 
-async function hasStreamlink(): Promise<boolean> {
-  try {
-    const res = await new Deno.Command("where", {
-      args: ["streamlink"],
-      stdout: "null",
-      stderr: "null",
-    }).output();
-    return res.success;
-  } catch {
-    return false;
+export function findOnPath(
+  exeNames: string[],
+  pathEnv: string = Deno.env.get("PATH") || Deno.env.get("Path") || "",
+  existsFn: (p: string) => boolean = fileExists,
+): string | null {
+  for (const rawDir of pathEnv.split(";")) {
+    const dir = rawDir.trim().replace(/^"|"$/g, "").replace(/[\\/]+$/, "");
+    if (!dir) continue;
+    for (const name of exeNames) {
+      const candidate = `${dir}\\${name}`;
+      if (existsFn(candidate)) return candidate;
+    }
   }
+  return null;
+}
+
+function hasStreamlink(): boolean {
+  return findOnPath(["streamlink.exe", "streamlink.cmd", "streamlink.bat"]) !== null;
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
@@ -521,7 +528,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           ? ["--ontop", "--script-opts=bring-to-front=yes", "--auto-window-resize=no"]
           : ["--ontop", "--script-opts=bring-to-front=yes"];
 
-        if ((isTwitchLive || isKickLive) && (await hasStreamlink())) {
+        if ((isTwitchLive || isKickLive) && hasStreamlink()) {
           const slArgs = ["--player", mpvExe, "--player-args", playerBaseArgs.join(" ")];
           if (isTwitchLive) slArgs.push("--twitch-low-latency");
           slArgs.push(url, "best");

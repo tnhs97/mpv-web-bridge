@@ -1,4 +1,5 @@
 // YouTube comments fetcher (InnerTube API with yt-dlp fallback) + dark-mode viewer HTML
+import { youtubeExtractor } from "./youtube-cache.ts";
 
 export interface YtComment {
   id: string;
@@ -291,7 +292,7 @@ async function runYtDlpFallback(
   mpvDir: string,
   sort: "top" | "new" = "top",
 ): Promise<YtCommentsResponse> {
-  const ytdlp = `${mpvDir}\\yt-dlp.exe`;
+  const ytdlp = youtubeExtractor(mpvDir);
   try {
     const out = await new Deno.Command(ytdlp, {
       args: [
