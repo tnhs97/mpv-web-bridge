@@ -24,7 +24,7 @@ export function youtubeExtractor(dir: string) {
   return packed;
 }
 
-function expectedOptions(dir: string): string[] | null {
+export function expectedOptions(dir: string): string[] | null {
   try {
     const root = dir + "\\portable_config\\";
     let config = Deno.readTextFileSync(root + "mpv.conf");

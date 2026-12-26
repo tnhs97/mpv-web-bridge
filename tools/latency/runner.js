@@ -73,4 +73,5 @@ Deno.Command = class extends Command {
     return proc;
   }
 };
-await import("../../mpv-handler/mpv-bridge.ts");
+const { startBridge } = await import("../../mpv-handler/mpv-bridge.ts");
+startBridge();

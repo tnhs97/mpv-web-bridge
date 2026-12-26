@@ -92,7 +92,7 @@ function textFromRuns(obj: any): string {
 }
 
 // deno-lint-ignore no-explicit-any
-function findCommentInitToken(data: any): string | null {
+export function findCommentInitToken(data: any): string | null {
   const panels = data?.engagementPanels;
   if (Array.isArray(panels)) {
     for (const p of panels) {
@@ -129,7 +129,7 @@ function findCommentInitToken(data: any): string | null {
 }
 
 // deno-lint-ignore no-explicit-any
-function extractVideoMeta(data: any): { title: string; channel: string; isLive: boolean } {
+export function extractVideoMeta(data: any): { title: string; channel: string; isLive: boolean } {
   let title = "";
   let channel = "";
   let isLive = false;
@@ -155,7 +155,7 @@ function extractVideoMeta(data: any): { title: string; channel: string; isLive: 
 }
 
 // deno-lint-ignore no-explicit-any
-function parseInnerTubeCommentsPage(data: any): {
+export function parseInnerTubeCommentsPage(data: any): {
   comments: YtComment[];
   nextContinuation?: string;
   sortTokens?: { label: string; token: string }[];

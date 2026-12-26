@@ -83,7 +83,8 @@ Deno.Command = class extends Cmd {
     return super.output();
   }
 };
-await import("../../mpv-handler/mpv-bridge.ts");
+const { startBridge } = await import("../../mpv-handler/mpv-bridge.ts");
+startBridge();
 const videoId = "jNQXAC9IVRw";
 const post = (path, b) =>
   fetch(base + path, {
