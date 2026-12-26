@@ -148,3 +148,48 @@ Deno.test("HlsProxy proxies disguised master playlist and strips fake segment he
   const missing = await proxy.handleRequest(new URL("http://127.0.0.1:47832/hls/master?sid=unknown"));
   assertEq(missing.status, 404);
 });
+
+Deno.test("maybeCreateDisguisedHlsProxy enforces a single shared probe timeout budget", async () => {
+  const stepDelayMs = 45;
+  const budgetMs = 100;
+  let fetchCount = 0;
+
+  const slowFetch: typeof fetch = (input, init) => {
+    fetchCount++;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return new Promise((resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) {
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (url.endsWith("master.m3u8")) {
+          resolve(new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nv0.m3u8\n", { status: 200 }));
+        } else if (url.endsWith("v0.m3u8")) {
+          resolve(new Response("#EXTM3U\n#EXTINF:4.0,\nseg0.png\n", { status: 200 }));
+        } else {
+          resolve(new Response(makeTsBuffer(32, 4).slice(), { status: 200 }));
+        }
+      }, stepDelayMs);
+      signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      }, { once: true });
+    });
+  };
+
+  const proxy = new HlsProxy("http://127.0.0.1:47832", () => {}, slowFetch, budgetMs);
+  const start = performance.now();
+  const result = await proxy.maybeCreateDisguisedHlsProxy(
+    "https://cdn.example/master.m3u8",
+    "https://embed.example/watch",
+    "TestUA/1.0",
+  );
+  const elapsed = performance.now() - start;
+
+  // 3 * 45ms = 135ms > 100ms shared budget -> must abort and return null instead of 3x budget
+  assertEq(result, null, "slow 3-step probe should abort within shared budget");
+  assertEq(fetchCount <= 3, true);
+  assertEq(elapsed < 220, true, `expected fast abort within shared budget, took ${elapsed.toFixed(1)}ms`);
+});

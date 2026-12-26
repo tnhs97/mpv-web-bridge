@@ -218,7 +218,7 @@ The userscript matches HTTP(S) pages so it can offer per-site controls. Embedded
 
 | Symptom | What to check |
 | --- | --- |
-| Bridge offline or wrong version | Check `/health` and `mpv-handler\bridge.log`. Updating files does not reload a running Deno process. The userscript waits five seconds for a launch response. |
+| Bridge offline or wrong version | Check `/health` and `mpv-handler\bridge.log`. Updating files does not reload a running Deno process. The userscript waits ten seconds for a launch response. |
 | No button | Confirm the userscript is enabled, reload the tab and check the page types above. On an embedded site, enable the domain and start playback. Try the extension menu. |
 | Starts at zero | Update both components and reload the page. Use the player button. Check the latest launch in the log for `--start=`. A thumbnail or hovered link has no current-player position. |
 | No prefetch gain | Check `youtube.cache` and `youtube.prefetch` in health, the installed script version, the adapter build and raw options. A cold click, explicit timestamp link or non-watch URL may need fresh extraction. |

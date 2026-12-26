@@ -4,6 +4,7 @@ import {
   isKickLiveUrl,
   RESERVED_TWITCH,
 } from "./mpv-bridge.ts";
+import { HlsProxy } from "./hls-proxy.ts";
 
 const BASE = "http://127.0.0.1:47832";
 
@@ -172,4 +173,59 @@ Deno.test("/health and /play validation behave as expected", async () => {
     }),
   );
   assertEq(badStart.status, 400);
+});
+
+Deno.test("/play deduplicates concurrent identical non-YouTube launches", async () => {
+  let releaseProbe!: () => void;
+  let probeStarted!: () => void;
+  const started = new Promise<void>((r) => {
+    probeStarted = r;
+  });
+  const gate = new Promise<void>((r) => {
+    releaseProbe = r;
+  });
+
+  const slowFetch: typeof fetch = async () => {
+    probeStarted();
+    await gate;
+    return new Response("not a playlist", { status: 404 });
+  };
+
+  const handler = createBridgeHandler({
+    port: 47832,
+    logLine: () => {},
+    hlsProxy: new HlsProxy(BASE, () => {}, slowFetch, 5000),
+  });
+
+  const body = JSON.stringify({
+    url: "https://cdn.example/stream.m3u8",
+    referer: "https://site.example/watch",
+  });
+
+  const first = handler(
+    new Request(`${BASE}/play`, {
+      method: "POST",
+      headers: { "X-MPV-Bridge": "1" },
+      body,
+    }),
+  );
+  await started;
+
+  const second = await handler(
+    new Request(`${BASE}/play`, {
+      method: "POST",
+      headers: { "X-MPV-Bridge": "1" },
+      body,
+    }),
+  );
+  assertEq(second.status, 200);
+  const secondJson = await second.json();
+  assertEq(secondJson.ok, true);
+  assertEq(secondJson.duplicate, true, "second concurrent request should be deduplicated");
+
+  releaseProbe();
+  // First request completes probe and hits permission error on Deno.Command (no --allow-run),
+  // which cleans up its launch lock cleanly.
+  const firstRes = await first;
+  assertEq(firstRes.status, 500);
 });

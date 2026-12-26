@@ -14,6 +14,7 @@ export interface HlsSession {
 export const HLS_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 export const MAX_HLS_SESSIONS = 20;
 export const TS_PROBE_LIMIT = 2048;
+export const HLS_PROBE_BUDGET_MS = 5000;
 
 export function extractOrigin(url: string): string {
   try {
@@ -136,6 +137,7 @@ export class HlsProxy {
     private readonly localBase: string,
     private readonly logLine: (msg: string) => void = () => {},
     private readonly fetchFn: typeof fetch = fetch,
+    private readonly probeBudgetMs: number = HLS_PROBE_BUDGET_MS,
   ) {}
 
   pruneSessions() {
@@ -152,11 +154,17 @@ export class HlsProxy {
     }
   }
 
-  private async fetchTextQuick(url: string, referer: string, ua: string): Promise<string | null> {
+  private async fetchTextQuick(
+    url: string,
+    referer: string,
+    ua: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    if (signal?.aborted) return null;
     try {
       const res = await this.fetchFn(url, {
         headers: buildUpstreamHeaders(referer, ua),
-        signal: AbortSignal.timeout(5000),
+        signal: signal ?? AbortSignal.timeout(this.probeBudgetMs),
       });
       if (!res.ok) {
         await res.body?.cancel();
@@ -173,11 +181,13 @@ export class HlsProxy {
     segUrl: string,
     referer: string,
     ua: string,
+    signal?: AbortSignal,
   ): Promise<number> {
+    if (signal?.aborted) return -1;
     try {
       const res = await this.fetchFn(segUrl, {
         headers: buildUpstreamHeaders(referer, ua, { Range: "bytes=0-4095" }),
-        signal: AbortSignal.timeout(5000),
+        signal: signal ?? AbortSignal.timeout(this.probeBudgetMs),
       });
       if (!res.ok || !res.body) {
         await res.body?.cancel();
@@ -189,6 +199,7 @@ export class HlsProxy {
       const targetBytes = TS_PROBE_LIMIT + 512;
       try {
         while (total < targetBytes) {
+          if (signal?.aborted) return -1;
           const { value, done } = await reader.read();
           if (done) break;
           if (value && value.length > 0) {
@@ -213,7 +224,8 @@ export class HlsProxy {
   ): Promise<string | null> {
     if (!looksLikeHlsCandidate(url, referer)) return null;
 
-    const text = await this.fetchTextQuick(url, referer, ua);
+    const probeSignal = AbortSignal.timeout(this.probeBudgetMs);
+    const text = await this.fetchTextQuick(url, referer, ua, probeSignal);
     if (!text) return null;
 
     const isMaster = /#EXT-X-STREAM-INF/i.test(text);
@@ -229,14 +241,14 @@ export class HlsProxy {
       }
       if (variants.length === 0) return null;
 
-      const firstMediaText = await this.fetchTextQuick(variants[0], referer, ua);
+      const firstMediaText = await this.fetchTextQuick(variants[0], referer, ua, probeSignal);
       if (!firstMediaText) return null;
 
       const firstSegRel = firstNonCommentLine(firstMediaText);
       if (!firstSegRel) return null;
 
       const firstSegUrl = resolveAbsUrl(variants[0], firstSegRel);
-      const offset = await this.probeSegmentHeaderOffset(firstSegUrl, referer, ua);
+      const offset = await this.probeSegmentHeaderOffset(firstSegUrl, referer, ua, probeSignal);
       if (offset <= 0) return null;
 
       this.pruneSessions();
@@ -282,7 +294,7 @@ export class HlsProxy {
     if (!firstSegRel) return null;
 
     const firstSegUrl = resolveAbsUrl(url, firstSegRel);
-    const offset = await this.probeSegmentHeaderOffset(firstSegUrl, referer, ua);
+    const offset = await this.probeSegmentHeaderOffset(firstSegUrl, referer, ua, probeSignal);
     if (offset <= 0) return null;
 
     this.pruneSessions();

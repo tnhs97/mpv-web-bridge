@@ -388,16 +388,20 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       const ua =
         typeof payload.ua === "string" ? payload.ua.replace(/[\r\n]/g, "").trim() : "";
 
+      let launchKey = "";
+      const launch = Symbol();
+      const unlockLaunch = () => {
+        if (launchKey && launching.get(launchKey) === launch) launching.delete(launchKey);
+      };
       try {
         const twitchChannel = getTwitchChannel(url);
         const isTwitchLive = twitchChannel !== null;
         const isKickLive = !isTwitchLive && isKickLiveUrl(url);
         const ytVideoId = !isTwitchLive && !isKickLive ? extractYouTubeVideoId(url) : null;
-        const launch = Symbol();
-        if (ytVideoId) {
-          if (launching.has(ytVideoId)) return jsonResponse({ ok: true, duplicate: true });
-          launching.set(ytVideoId, launch);
-        }
+        launchKey = ytVideoId ? `yt:${ytVideoId}` : `url:${url}`;
+        if (launching.has(launchKey)) return jsonResponse({ ok: true, duplicate: true });
+        launching.set(launchKey, launch);
+        const launchCooldownMs = ytVideoId ? 12000 : 6000;
         const youtubeArgs: string[] = [];
         const env = ytVideoId ? youtube.launch(ytVideoId, url, youtubeArgs) : undefined;
 
@@ -423,6 +427,11 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
             stdout: "null",
             stderr: "null",
           }).spawn();
+          const timer = setTimeout(unlockLaunch, launchCooldownMs);
+          child.status.then(() => {
+            clearTimeout(timer);
+            unlockLaunch();
+          });
           child.unref();
           if (chatPid !== null) tileSideBySide(0, chatPid, "chatterino", "", logLine);
           return jsonResponse({ ok: true, launcher: "streamlink", chat: chatPid !== null });
@@ -459,17 +468,12 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         }).spawn();
         const mpvPid = child.pid;
         if (ytIpcId) activeYtIpcIds.add(ytIpcId);
-        if (ytVideoId || ytIpcId) {
-          const unlock = () => {
-            if (ytVideoId && launching.get(ytVideoId) === launch) launching.delete(ytVideoId);
-          };
-          const timer = ytVideoId ? setTimeout(unlock, 12000) : null;
-          child.status.then(() => {
-            if (timer !== null) clearTimeout(timer);
-            unlock();
-            if (ytIpcId) activeYtIpcIds.delete(ytIpcId);
-          });
-        }
+        const timer = setTimeout(unlockLaunch, launchCooldownMs);
+        child.status.then(() => {
+          clearTimeout(timer);
+          unlockLaunch();
+          if (ytIpcId) activeYtIpcIds.delete(ytIpcId);
+        });
         child.unref();
         if (chatPid !== null) {
           tileSideBySide(mpvPid, chatPid, "chatterino", "", logLine);
@@ -484,8 +488,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           comments: ytWinPid !== null,
         });
       } catch (err) {
-        const id = extractYouTubeVideoId(url);
-        if (id) launching.delete(id);
+        unlockLaunch();
         logLine(`Launch failed: ${String(err)}`);
         return jsonResponse({ ok: false, error: String(err) }, 500);
       }

@@ -507,7 +507,7 @@
         "X-MPV-Bridge": "1",
       },
       data: JSON.stringify(body),
-      timeout: 5000,
+      timeout: 10000,
       onload(res) {
         let parsed = null;
         try {
