@@ -1,4 +1,4 @@
-import { expectedOptions, validUntil } from "./youtube-cache.ts";
+import { expectedOptions, validUntil, YoutubeCache } from "./youtube-cache.ts";
 
 const start = 1_800_000_000_000;
 const video = {
@@ -53,5 +53,23 @@ Deno.test("expectedOptions parses mpv.conf + simple cookies override and rejects
     check(expectedOptions(dir), null);
   } finally {
     Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("YoutubeCache.status reports disablement reason when inactive", () => {
+  const dir = Deno.makeTempDirSync();
+  const scripts = Deno.makeTempDirSync();
+  try {
+    const missingYtDlp = new YoutubeCache(dir, scripts, 47832).status();
+    check(missingYtDlp.cache, false);
+    check(missingYtDlp.reason, "yt-dlp-missing");
+
+    Deno.writeTextFileSync(`${dir}\\yt-dlp.exe`, "");
+    const missingAdapter = new YoutubeCache(dir, scripts, 47832).status();
+    check(missingAdapter.cache, false);
+    check(missingAdapter.reason, "adapter-missing");
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+    Deno.removeSync(scripts, { recursive: true });
   }
 });

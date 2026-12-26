@@ -19,7 +19,8 @@
 (function () {
   "use strict";
 
-  const BRIDGE_URL = "http://127.0.0.1:47832/play";
+  const BRIDGE_ORIGIN = "http://127.0.0.1:47832";
+  const BRIDGE_URL = `${BRIDGE_ORIGIN}/play`;
   const HOTKEY = { altKey: true, ctrlKey: false, shiftKey: false, key: "m" }; // Alt+M
   const MSG_TYPE = "MPV_FORWARDER_STREAM_FOUND";
   const IS_TOP = window.self === window.top;
@@ -425,7 +426,7 @@
     recentlyRequested.set(key, Date.now());
     if (recentlyRequested.size > 16) recentlyRequested.delete(recentlyRequested.keys().next().value);
     GM_xmlhttpRequest({
-      method: "POST", url: "http://127.0.0.1:47832/yt/prefetch",
+      method: "POST", url: `${BRIDGE_ORIGIN}/yt/prefetch`,
       headers: { "Content-Type": "application/json", "X-MPV-Bridge": "1" },
       data: JSON.stringify({ videoId: id, hover }), timeout: 2000,
     });
@@ -543,7 +544,7 @@
           setButtonState("error");
           stateResetTimer = setTimeout(() => setButtonState("idle"), 3500);
         }
-        showToast("mpv bridge timed out on 127.0.0.1:47832", true);
+        showToast(`mpv bridge timed out on ${BRIDGE_ORIGIN.replace(/^https?:\/\//, "")}`, true);
         if (typeof options.onError === "function") options.onError();
       },
     });

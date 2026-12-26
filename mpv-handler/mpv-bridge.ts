@@ -12,6 +12,15 @@ import { YoutubeCache } from "./youtube-cache.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
 const HOST = "127.0.0.1";
+const DEFAULT_PORT = 47832;
+
+export function resolvePort(raw: string | undefined = Deno.env.get("MPV_BRIDGE_PORT")): number {
+  if (!raw) return DEFAULT_PORT;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_PORT;
+  const n = Number(trimmed);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : DEFAULT_PORT;
+}
 
 const scriptUrl = new URL(import.meta.url);
 const scriptDir = decodeURIComponent(scriptUrl.pathname)
@@ -313,7 +322,7 @@ export interface BridgeOptions {
 }
 
 export function createBridgeHandler(options: BridgeOptions = {}) {
-  const port = options.port ?? Number(Deno.env.get("MPV_BRIDGE_PORT") || 47832);
+  const port = options.port ?? resolvePort();
   const localBase = `http://${HOST}:${port}`;
   const resolved = resolveMpv();
   const mpvExe = options.mpvExe ?? resolved.mpvExe;
@@ -623,10 +632,12 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
 }
 
 export function startBridge(options: BridgeOptions = {}) {
-  const port = options.port ?? Number(Deno.env.get("MPV_BRIDGE_PORT") || 47832);
-  const { mpvExe } = resolveMpv();
+  const port = options.port ?? resolvePort();
+  const { mpvExe, mpvDir } = resolveMpv();
   const logLine = options.logLine ?? defaultLogLine;
-  logLine(`Bridge starting on ${HOST}:${port} | mpvExe=${options.mpvExe ?? mpvExe}`);
+  const ytStatus = new YoutubeCache(options.mpvDir ?? mpvDir, scriptDir, port).status();
+  const ytNote = ytStatus.cache ? `ytCache=on(${ytStatus.prefetch})` : `ytCache=off(${ytStatus.reason ?? "unknown"})`;
+  logLine(`Bridge starting on ${HOST}:${port} | mpvExe=${options.mpvExe ?? mpvExe} | ${ytNote}`);
   const handler = createBridgeHandler({ ...options, port, logLine });
   return Deno.serve({ hostname: HOST, port }, handler);
 }

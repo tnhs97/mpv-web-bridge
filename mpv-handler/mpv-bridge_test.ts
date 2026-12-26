@@ -6,6 +6,7 @@ import {
   isKickLiveUrl,
   redactUrlsInLog,
   RESERVED_TWITCH,
+  resolvePort,
   resolveTileCommand,
   sanitizeReferer,
 } from "./mpv-bridge.ts";
@@ -309,4 +310,13 @@ Deno.test("sanitizeReferer strips CRLF/fragment, redactUrlsInLog hides query tok
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+});
+
+Deno.test("resolvePort validates 1..65535 and falls back to 47832", () => {
+  assertEq(resolvePort(undefined), 47832);
+  assertEq(resolvePort("49000"), 49000);
+  assertEq(resolvePort("0"), 47832);
+  assertEq(resolvePort("70000"), 47832);
+  assertEq(resolvePort("not-a-port"), 47832);
+  assertEq(resolvePort("-5"), 47832);
 });

@@ -112,6 +112,7 @@ export class YoutubeCache {
   private extractor: string;
   private fallback: string;
   private enabled: boolean;
+  private disableReason?: string;
 
   constructor(
     private dir: string,
@@ -122,10 +123,24 @@ export class YoutubeCache {
     this.extractor = youtubeExtractor(dir);
     this.fallback = dir + "\\yt-dlp.exe";
     this.options = expectedOptions(dir);
-    this.enabled = Deno.env.get("MPV_YT_CACHE") !== "0" &&
-      exists(this.fallback);
-    if (!exists(this.adapter) || !exists(scripts + "\\youtube-retry.lua")) {
+    const disabledByEnv = Deno.env.get("MPV_YT_CACHE") === "0";
+    const hasFallback = exists(this.fallback);
+    const hasAdapter = exists(this.adapter);
+    const hasRetry = exists(scripts + "\\youtube-retry.lua");
+    this.enabled = !disabledByEnv && hasFallback;
+    if (!hasAdapter || !hasRetry) {
       this.options = null;
+    }
+    if (disabledByEnv) {
+      this.disableReason = "disabled-by-env";
+    } else if (!hasFallback) {
+      this.disableReason = "yt-dlp-missing";
+    } else if (!hasAdapter) {
+      this.disableReason = "adapter-missing";
+    } else if (!hasRetry) {
+      this.disableReason = "retry-script-missing";
+    } else if (!this.options) {
+      this.disableReason = "unsupported-ytdl-raw-options";
     }
   }
 
@@ -199,6 +214,7 @@ export class YoutubeCache {
       cache,
       prefetch,
       unpacked: this.enabled && this.extractor !== this.fallback,
+      ...(cache ? {} : { reason: this.disableReason }),
     };
   }
 
