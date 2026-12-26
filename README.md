@@ -233,14 +233,16 @@ Run `.\mpv-handler\uninstall-autostart.bat` to remove the sign-in entry. It leav
 
 ## Development
 
-[Userscript](userscript/mpv-forwarder.user.js) · [HTTP bridge](mpv-handler/mpv-bridge.ts) · [YouTube cache](mpv-handler/youtube-cache.ts) · [Adapter](mpv-handler/youtube_cache.rs) · [Retry hook](mpv-handler/youtube-retry.lua) · [Comments](mpv-handler/yt-comments.ts) · [Translation](mpv-handler/comment-translation.ts) · [Window placement](mpv-handler/tile-windows.ps1)
+[Userscript](userscript/mpv-forwarder.user.js) · [HTTP bridge](mpv-handler/mpv-bridge.ts) · [HLS proxy](mpv-handler/hls-proxy.ts) · [YouTube cache](mpv-handler/youtube-cache.ts) · [Adapter](mpv-handler/youtube_cache.rs) · [Retry hook](mpv-handler/youtube-retry.lua) · [Comments](mpv-handler/yt-comments.ts) · [Translation](mpv-handler/comment-translation.ts) · [Window placement](mpv-handler/tile-windows.ps1)
 
-From the repository root in the recommended layout, run the checks below. The first language-detection test may download ELD. Node is only needed for the JavaScript syntax check and browser benchmark.
+From the repository root in the recommended layout, run the checks below. The first language-detection test may download ELD. Node is only needed for the JavaScript syntax check, offline replay tests and browser benchmark.
 
 ```powershell
-..\deno.exe check mpv-handler/mpv-bridge.ts
-..\deno.exe test mpv-handler
+..\deno.exe task check
+..\deno.exe task lint
+..\deno.exe task test
 node --check userscript/mpv-forwarder.user.js
+node --test .agents/skills/fix-stream/scripts/replay.test.mjs
 ```
 
 [Reproduce the benchmarks and recovery tests](docs/youtube-startup.md#reproduce) with Edge, Playwright, Node, Python and psutil. These tests contact YouTube and open short muted mpv windows.

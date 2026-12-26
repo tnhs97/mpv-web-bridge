@@ -1,0 +1,175 @@
+import {
+  createBridgeHandler,
+  getTwitchChannel,
+  isKickLiveUrl,
+  RESERVED_TWITCH,
+} from "./mpv-bridge.ts";
+
+const BASE = "http://127.0.0.1:47832";
+
+function assertEq<T>(actual: T, expected: T, label = "") {
+  if (actual !== expected) {
+    throw new Error(`${label ? label + ": " : ""}expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+Deno.test("getTwitchChannel rejects all reserved paths and accepts live channels", () => {
+  for (const reserved of RESERVED_TWITCH) {
+    assertEq(getTwitchChannel(`https://www.twitch.tv/${reserved}`), null, `reserved ${reserved}`);
+  }
+  assertEq(getTwitchChannel("https://www.twitch.tv/following"), null);
+  assertEq(getTwitchChannel("https://www.twitch.tv/browse"), null);
+  assertEq(getTwitchChannel("https://www.twitch.tv/videos/123456"), null);
+  assertEq(getTwitchChannel("https://www.twitch.tv/Shroud"), "shroud");
+  assertEq(getTwitchChannel("https://m.twitch.tv/esl_cs?referrer=raid"), "esl_cs");
+});
+
+Deno.test("isKickLiveUrl rejects reserved paths and accepts live channels", () => {
+  assertEq(isKickLiveUrl("https://kick.com/browse"), false);
+  assertEq(isKickLiveUrl("https://kick.com/categories"), false);
+  assertEq(isKickLiveUrl("https://kick.com/following"), false);
+  assertEq(isKickLiveUrl("https://kick.com/xqc"), true);
+  assertEq(isKickLiveUrl("https://www.kick.com/trainwreckstv/"), true);
+});
+
+Deno.test("/yt/seek enforces Origin, body size limit, and active ipcId", async () => {
+  let seekCalls = 0;
+  const activeYtIpcIds = new Set<string>(["yt_valid123"]);
+  const handler = createBridgeHandler({
+    port: 47832,
+    logLine: () => {},
+    activeYtIpcIds,
+    seekMpv: () => {
+      seekCalls++;
+      return Promise.resolve(true);
+    },
+  });
+
+  // Missing Origin -> 403
+  const noOrigin = await handler(
+    new Request(`${BASE}/yt/seek`, {
+      method: "POST",
+      body: JSON.stringify({ ipc: "yt_valid123", seconds: 10 }),
+    }),
+  );
+  assertEq(noOrigin.status, 403, "missing Origin");
+
+  // Foreign Origin -> 403
+  const foreignOrigin = await handler(
+    new Request(`${BASE}/yt/seek`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example" },
+      body: JSON.stringify({ ipc: "yt_valid123", seconds: 10 }),
+    }),
+  );
+  assertEq(foreignOrigin.status, 403, "foreign Origin");
+
+  // Oversized body -> 413
+  const oversized = await handler(
+    new Request(`${BASE}/yt/seek`, {
+      method: "POST",
+      headers: { Origin: BASE },
+      body: JSON.stringify({ ipc: "yt_valid123", pad: "x".repeat(1200) }),
+    }),
+  );
+  assertEq(oversized.status, 413, "oversized body");
+
+  // Unknown ipcId -> 404 without calling seekMpv
+  const unknownIpc = await handler(
+    new Request(`${BASE}/yt/seek`, {
+      method: "POST",
+      headers: { Origin: BASE },
+      body: JSON.stringify({ ipc: "yt_unknown", seconds: 10 }),
+    }),
+  );
+  assertEq(unknownIpc.status, 404, "unknown ipcId");
+  assertEq(seekCalls, 0, "seekMpv not called for unknown ipcId");
+
+  // Active ipcId + valid Origin -> 200
+  const ok = await handler(
+    new Request(`${BASE}/yt/seek`, {
+      method: "POST",
+      headers: { Origin: BASE },
+      body: JSON.stringify({ ipc: "yt_valid123", seconds: 42 }),
+    }),
+  );
+  assertEq(ok.status, 200, "valid seek");
+  assertEq((await ok.json()).ok, true);
+  assertEq(seekCalls, 1);
+});
+
+Deno.test("/yt/comments/api enforces X-MPV-Bridge header and validates inputs", async () => {
+  let fetchCalls = 0;
+  const handler = createBridgeHandler({
+    port: 47832,
+    logLine: () => {},
+    fetchComments: (videoId) => {
+      fetchCalls++;
+      return Promise.resolve({ ok: true, videoId, comments: [], source: "innertube" });
+    },
+  });
+
+  // Missing X-MPV-Bridge -> 403
+  const noHeader = await handler(new Request(`${BASE}/yt/comments/api?v=jNQXAC9IVRw`));
+  assertEq(noHeader.status, 403, "missing X-MPV-Bridge");
+
+  // Invalid video ID -> 400
+  const badVid = await handler(
+    new Request(`${BASE}/yt/comments/api?v=bad`, {
+      headers: { "X-MPV-Bridge": "1" },
+    }),
+  );
+  assertEq(badVid.status, 400, "invalid video ID");
+
+  // Oversized continuation token -> 400
+  const longCont = await handler(
+    new Request(`${BASE}/yt/comments/api?v=jNQXAC9IVRw&c=${"a".repeat(5000)}`, {
+      headers: { "X-MPV-Bridge": "1" },
+    }),
+  );
+  assertEq(longCont.status, 400, "oversized continuation");
+  assertEq(fetchCalls, 0);
+
+  // Valid request -> 200
+  const valid = await handler(
+    new Request(`${BASE}/yt/comments/api?v=jNQXAC9IVRw`, {
+      headers: { "X-MPV-Bridge": "1" },
+    }),
+  );
+  assertEq(valid.status, 200, "valid comments request");
+  assertEq(fetchCalls, 1);
+});
+
+Deno.test("/health and /play validation behave as expected", async () => {
+  const handler = createBridgeHandler({ port: 47832, logLine: () => {} });
+
+  const health = await handler(new Request(`${BASE}/health`));
+  assertEq(health.status, 200);
+  assertEq((await health.json()).ok, true);
+
+  const noHeader = await handler(
+    new Request(`${BASE}/play`, {
+      method: "POST",
+      body: JSON.stringify({ url: "https://example.com/video.mp4" }),
+    }),
+  );
+  assertEq(noHeader.status, 403);
+
+  const badUrl = await handler(
+    new Request(`${BASE}/play`, {
+      method: "POST",
+      headers: { "X-MPV-Bridge": "1" },
+      body: JSON.stringify({ url: "file:///C:/Windows/win.ini" }),
+    }),
+  );
+  assertEq(badUrl.status, 400);
+
+  const badStart = await handler(
+    new Request(`${BASE}/play`, {
+      method: "POST",
+      headers: { "X-MPV-Bridge": "1" },
+      body: JSON.stringify({ url: "https://example.com/video.mp4", startSeconds: -5 }),
+    }),
+  );
+  assertEq(badStart.status, 400);
+});

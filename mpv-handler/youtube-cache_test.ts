@@ -1,4 +1,4 @@
-import { validUntil } from "./youtube-cache.ts";
+import { expectedOptions, validUntil } from "./youtube-cache.ts";
 
 const start = 1_800_000_000_000;
 const video = {
@@ -31,4 +31,27 @@ Deno.test("live, upcoming, missing and malformed streams cannot be cached", () =
   check(validUntil({ ...video, url: undefined }, start), 0);
   check(validUntil({ ...video, requested_formats: [] }, start), 0);
   check(validUntil({ ...video, url: "not a URL" }, start), 0);
+});
+
+Deno.test("expectedOptions parses mpv.conf + simple cookies override and rejects unsupported raw options", () => {
+  const dir = Deno.makeTempDirSync();
+  try {
+    const cfgDir = `${dir}\\portable_config`;
+    Deno.mkdirSync(cfgDir);
+    Deno.writeTextFileSync(`${cfgDir}\\mpv.conf`, "ytdl-format=bestvideo+bestaudio/best\n");
+    const base = expectedOptions(dir);
+    check(base?.includes("--format"), true);
+    check(base?.includes("bestvideo+bestaudio/best"), true);
+    check(base?.includes("--cookies-from-browser"), false);
+
+    Deno.writeTextFileSync(`${cfgDir}\\mpv.local.conf`, "ytdl-raw-options=cookies-from-browser=firefox\n");
+    const withCookies = expectedOptions(dir);
+    check(withCookies?.includes("--cookies-from-browser"), true);
+    check(withCookies?.includes("firefox"), true);
+
+    Deno.writeTextFileSync(`${cfgDir}\\mpv.local.conf`, "ytdl-raw-options=proxy=http://127.0.0.1:8080\n");
+    check(expectedOptions(dir), null);
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
 });

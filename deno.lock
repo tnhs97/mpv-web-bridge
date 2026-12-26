@@ -1,0 +1,11 @@
+{
+  "version": "5",
+  "specifiers": {
+    "npm:eld@2.1.1": "2.1.1"
+  },
+  "npm": {
+    "eld@2.1.1": {
+      "integrity": "sha512-+WPgDcsV5rAuZR3BTW3rnnv03YvlP2JoHnFGDMLAp13XrDt7n58TBIL9hTmFs4VBVcozGxG/GC5WQILqRqd1pw=="
+    }
+  }
+}

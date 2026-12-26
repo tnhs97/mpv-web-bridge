@@ -1,0 +1,14 @@
+{
+  "lock": true,
+  "lint": {
+    "rules": {
+      "exclude": ["no-import-prefix"]
+    }
+  },
+  "tasks": {
+    "check": "deno check mpv-handler/mpv-bridge.ts mpv-handler/hls-proxy.ts mpv-handler/youtube-cache.ts mpv-handler/yt-comments.ts mpv-handler/comment-translation.ts",
+    "lint": "deno lint mpv-handler",
+    "test": "deno test --allow-read --allow-write --allow-env mpv-handler",
+    "build-adapter": "rustc -O mpv-handler/youtube_cache.rs -o mpv-handler/youtube-cache.exe"
+  }
+}

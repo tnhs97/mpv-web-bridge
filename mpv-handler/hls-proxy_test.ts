@@ -1,0 +1,150 @@
+import {
+  findMpegTsSyncOffset,
+  HlsProxy,
+  looksLikeHlsCandidate,
+  rewriteMediaPlaylist,
+} from "./hls-proxy.ts";
+
+function assertEq<T>(actual: T, expected: T, label = "") {
+  if (actual !== expected) {
+    throw new Error(`${label ? label + ": " : ""}expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  }
+}
+
+function makeTsBuffer(prefixLen: number, packetCount = 4): Uint8Array {
+  const buf = new Uint8Array(prefixLen + packetCount * 188);
+  // Fill prefix with fake PNG/BMP header bytes (never 0x47)
+  buf.fill(0x89, 0, prefixLen);
+  for (let i = 0; i < packetCount; i++) {
+    buf[prefixLen + i * 188] = 0x47;
+  }
+  return buf;
+}
+
+Deno.test("findMpegTsSyncOffset locates normal and disguised TS sync bytes", () => {
+  assertEq(findMpegTsSyncOffset(makeTsBuffer(0)), 0, "normal TS");
+  assertEq(findMpegTsSyncOffset(makeTsBuffer(64)), 64, "fake 64-byte header");
+  assertEq(findMpegTsSyncOffset(makeTsBuffer(512)), 512, "fake 512-byte header");
+  assertEq(findMpegTsSyncOffset(new Uint8Array(100)), -1, "buffer too short");
+  const garbage = new Uint8Array(600).fill(0xaa);
+  assertEq(findMpegTsSyncOffset(garbage), -1, "non-TS garbage");
+});
+
+Deno.test("looksLikeHlsCandidate filters media extensions and native extractor hosts", () => {
+  assertEq(looksLikeHlsCandidate("https://cdn.example/master.m3u8", ""), true);
+  assertEq(looksLikeHlsCandidate("https://cdn.example/video.mp4", "https://site.example/"), false);
+  assertEq(looksLikeHlsCandidate("https://cdn.example/stream", ""), false);
+  assertEq(looksLikeHlsCandidate("https://cdn.example/stream", "https://site.example/"), true);
+
+  for (
+    const nativeUrl of [
+      "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      "https://www.twitch.tv/shroud",
+      "https://v.redd.it/abc123",
+      "https://fb.watch/xyz789/",
+    ]
+  ) {
+    assertEq(looksLikeHlsCandidate(nativeUrl, "https://site.example/"), false, nativeUrl);
+  }
+});
+
+Deno.test("rewriteMediaPlaylist rewrites segment URLs and resolves tag URIs", () => {
+  const playlist = [
+    "#EXTM3U",
+    "#EXT-X-VERSION:3",
+    '#EXT-X-KEY:METHOD=AES-128,URI="keys/k1.bin"',
+    "#EXTINF:6.0,",
+    "seg0.png",
+    "#EXTINF:6.0,",
+    "/abs/seg1.jpg?tok=1",
+  ].join("\n");
+
+  const segs: string[] = [];
+  const out = rewriteMediaPlaylist(
+    playlist,
+    "https://cdn.example/hls/index.m3u8",
+    "abc123",
+    0,
+    segs,
+    "http://127.0.0.1:47832",
+  );
+
+  assertEq(segs.length, 2);
+  assertEq(segs[0], "https://cdn.example/hls/seg0.png");
+  assertEq(segs[1], "https://cdn.example/abs/seg1.jpg?tok=1");
+  assertEq(out.includes('URI="https://cdn.example/hls/keys/k1.bin"'), true);
+  assertEq(out.includes("http://127.0.0.1:47832/hls/seg?sid=abc123&v=0&i=0"), true);
+  assertEq(out.includes("http://127.0.0.1:47832/hls/seg?sid=abc123&v=0&i=1"), true);
+});
+
+Deno.test("HlsProxy proxies disguised master playlist and strips fake segment headers", async () => {
+  const fakeHeaderLen = 32;
+  const disguisedSeg = makeTsBuffer(fakeHeaderLen, 4);
+  const masterBody = [
+    "#EXTM3U",
+    "#EXT-X-STREAM-INF:BANDWIDTH=2000000",
+    "v0/index.m3u8",
+  ].join("\n");
+  const mediaBody = [
+    "#EXTM3U",
+    "#EXTINF:4.0,",
+    "chunk0.png",
+  ].join("\n");
+
+  const seenHeaders: { url: string; referer: string | null; origin: string | null }[] = [];
+  const mockFetch: typeof fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const h = new Headers(init?.headers);
+    seenHeaders.push({ url, referer: h.get("referer"), origin: h.get("origin") });
+
+    if (url === "https://cdn.example/master.m3u8") {
+      return Promise.resolve(new Response(masterBody, { status: 200 }));
+    }
+    if (url === "https://cdn.example/v0/index.m3u8") {
+      return Promise.resolve(new Response(mediaBody, { status: 200 }));
+    }
+    if (url === "https://cdn.example/v0/chunk0.png") {
+      return Promise.resolve(new Response(disguisedSeg.slice(), { status: 200 }));
+    }
+    return Promise.resolve(new Response("Not found", { status: 404 }));
+  };
+
+  const proxy = new HlsProxy("http://127.0.0.1:47832", () => {}, mockFetch);
+  const proxiedMasterUrl = await proxy.maybeCreateDisguisedHlsProxy(
+    "https://cdn.example/master.m3u8",
+    "https://embed.example/watch",
+    "TestUA/1.0",
+  );
+  if (!proxiedMasterUrl) throw new Error("expected disguised HLS proxy URL");
+  assertEq(proxiedMasterUrl.startsWith("http://127.0.0.1:47832/hls/master?sid="), true);
+
+  // Fetch proxied master playlist
+  const masterRes = await proxy.handleRequest(new URL(proxiedMasterUrl));
+  assertEq(masterRes.status, 200);
+  const masterOut = await masterRes.text();
+  const mediaLine = masterOut.split("\n").find((l) => l.startsWith("http://127.0.0.1:47832/hls/media"));
+  if (!mediaLine) throw new Error("expected rewritten media URL in master playlist");
+
+  // Fetch proxied media playlist
+  const mediaRes = await proxy.handleRequest(new URL(mediaLine));
+  assertEq(mediaRes.status, 200);
+  const mediaOut = await mediaRes.text();
+  const segLine = mediaOut.split("\n").find((l) => l.startsWith("http://127.0.0.1:47832/hls/seg"));
+  if (!segLine) throw new Error("expected rewritten segment URL in media playlist");
+
+  // Fetch proxied segment and verify fake header is stripped
+  const segRes = await proxy.handleRequest(new URL(segLine));
+  assertEq(segRes.status, 200);
+  const stripped = new Uint8Array(await segRes.arrayBuffer());
+  assertEq(stripped.length, disguisedSeg.length - fakeHeaderLen, "stripped segment length");
+  assertEq(stripped[0], 0x47, "starts with MPEG-TS sync byte");
+  assertEq(stripped[188], 0x47, "second packet sync byte");
+
+  // Verify Referer/Origin were forwarded upstream
+  assertEq(seenHeaders[0].referer, "https://embed.example/watch");
+  assertEq(seenHeaders[0].origin, "https://embed.example");
+
+  // Unknown session returns 404
+  const missing = await proxy.handleRequest(new URL("http://127.0.0.1:47832/hls/master?sid=unknown"));
+  assertEq(missing.status, 404);
+});
