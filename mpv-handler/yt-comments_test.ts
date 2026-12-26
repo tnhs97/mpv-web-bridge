@@ -161,4 +161,5 @@ Deno.test("comments HTML includes reply toggle reset, double-click guard, and so
   assertEq(html.includes("const seq = ++loadSeq;"), true);
   assertEq(html.includes("if (seq !== loadSeq) return;"), true);
   assertEq(html.includes('"X-MPV-Bridge": "1"'), true);
+  assertEq(html.includes('"Load more replies"'), true);
 });

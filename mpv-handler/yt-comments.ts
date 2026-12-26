@@ -864,9 +864,45 @@ function renderCommentNode(c) {
         const data = await res.json();
         repliesBox = document.createElement("div");
         repliesBox.className = "replies";
-        for (const r of data.comments || []) {
-          repliesBox.appendChild(renderCommentNode(r));
+        let moreRepliesBtn = null;
+        let replyNextToken = null;
+        function appendReplies(items, nextTok) {
+          for (const r of items || []) {
+            if (moreRepliesBtn) repliesBox.insertBefore(renderCommentNode(r), moreRepliesBtn);
+            else repliesBox.appendChild(renderCommentNode(r));
+          }
+          replyNextToken = nextTok || null;
+          if (replyNextToken) {
+            if (!moreRepliesBtn) {
+              moreRepliesBtn = document.createElement("button");
+              moreRepliesBtn.type = "button";
+              moreRepliesBtn.className = "reply-toggle";
+              moreRepliesBtn.addEventListener("click", async () => {
+                if (!replyNextToken) return;
+                const tok = replyNextToken;
+                moreRepliesBtn.disabled = true;
+                moreRepliesBtn.textContent = "Loading more replies...";
+                try {
+                  const rRes = await fetch("/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&c=" + encodeURIComponent(tok), {
+                    headers: { "X-MPV-Bridge": "1" },
+                  });
+                  const rData = await rRes.json();
+                  appendReplies(rData.comments, rData.nextContinuation);
+                } catch {
+                  moreRepliesBtn.disabled = false;
+                  moreRepliesBtn.textContent = "Retry loading replies";
+                }
+              });
+              repliesBox.appendChild(moreRepliesBtn);
+            }
+            moreRepliesBtn.disabled = false;
+            moreRepliesBtn.textContent = "Load more replies";
+          } else if (moreRepliesBtn) {
+            moreRepliesBtn.remove();
+            moreRepliesBtn = null;
+          }
         }
+        appendReplies(data.comments, data.nextContinuation);
         body.appendChild(repliesBox);
         loaded = true;
         toggle.textContent = "Hide replies";
