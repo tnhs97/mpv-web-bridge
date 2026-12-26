@@ -208,7 +208,7 @@ The bridge binds to IPv4 loopback. `POST /play`, `POST /yt/prefetch` and `GET /y
 | `POST /yt/prefetch`, `POST /yt/claim` | Prefetch accepts `videoId` and optional `hover`. The player inherits a one-use ticket for the adapter to claim extraction data. |
 | `GET /yt/comments`, `GET /yt/comments/api` | Render the panel and fetch comments, sorting and reply pages |
 | `POST /yt/seek`, `POST /yt/comments/translate` | Seek the paired player or translate selected text |
-| `GET /hls/master`, `GET /hls/media`, `GET /hls/seg` | Serve session-specific playlists and segments |
+| `GET /hls/master`, `GET /hls/media`, `GET /hls/asset`, `GET /hls/seg` | Serve session-specific playlists, keys/init maps and segments |
 
 </details>
 

@@ -193,3 +193,131 @@ Deno.test("maybeCreateDisguisedHlsProxy enforces a single shared probe timeout b
   assertEq(fetchCount <= 3, true);
   assertEq(elapsed < 220, true, `expected fast abort within shared budget, took ${elapsed.toFixed(1)}ms`);
 });
+
+Deno.test("proxies EXT-X-KEY, EXT-X-MAP, and EXT-X-MEDIA URIs with upstream headers", async () => {
+  const disguisedSeg = makeTsBuffer(24, 4);
+  const keyBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  const mapBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+
+  const masterBody = [
+    "#EXTM3U",
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",URI="audio/en.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud"',
+    "video/v0.m3u8",
+  ].join("\n");
+
+  const videoBody = [
+    "#EXTM3U",
+    '#EXT-X-KEY:METHOD=AES-128,URI="keys/k.bin"',
+    '#EXT-X-MAP:URI="init.mp4"',
+    "#EXTINF:4.0,",
+    "seg0.png",
+  ].join("\n");
+
+  const audioBody = [
+    "#EXTM3U",
+    '#EXT-X-KEY:METHOD=AES-128,URI="../video/keys/k.bin"',
+    "#EXTINF:4.0,",
+    "a0.png",
+  ].join("\n");
+
+  const gatedFetch: typeof fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const h = new Headers(init?.headers);
+    // Reject any request missing Referer or Origin (simulating referer-gated CDN)
+    if (h.get("referer") !== "https://embed.example/watch" || h.get("origin") !== "https://embed.example") {
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }
+    if (url === "https://cdn.example/master.m3u8") return Promise.resolve(new Response(masterBody));
+    if (url === "https://cdn.example/video/v0.m3u8") return Promise.resolve(new Response(videoBody));
+    if (url === "https://cdn.example/audio/en.m3u8") return Promise.resolve(new Response(audioBody));
+    if (url === "https://cdn.example/video/keys/k.bin") {
+      return Promise.resolve(new Response(keyBytes.slice(), { headers: { "Content-Type": "application/octet-stream" } }));
+    }
+    if (url === "https://cdn.example/video/init.mp4") {
+      return Promise.resolve(new Response(mapBytes.slice(), { headers: { "Content-Type": "video/mp4" } }));
+    }
+    if (url === "https://cdn.example/video/seg0.png" || url === "https://cdn.example/audio/a0.png") {
+      return Promise.resolve(new Response(disguisedSeg.slice()));
+    }
+    return Promise.resolve(new Response("Not found", { status: 404 }));
+  };
+
+  const proxy = new HlsProxy("http://127.0.0.1:47832", () => {}, gatedFetch);
+  const masterUrl = await proxy.maybeCreateDisguisedHlsProxy(
+    "https://cdn.example/master.m3u8",
+    "https://embed.example/watch",
+    "TestUA/1.0",
+  );
+  if (!masterUrl) throw new Error("expected proxy master URL");
+
+  const masterText = await (await proxy.handleRequest(new URL(masterUrl))).text();
+  const audioUriMatch = masterText.match(/#EXT-X-MEDIA:.*URI="([^"]+)"/);
+  if (!audioUriMatch) throw new Error("expected proxied EXT-X-MEDIA URI");
+  assertEq(audioUriMatch[1].startsWith("http://127.0.0.1:47832/hls/media?sid="), true);
+
+  const videoLine = masterText.split("\n").find((l) => l.startsWith("http://127.0.0.1:47832/hls/media?"));
+  if (!videoLine) throw new Error("expected proxied video variant URL");
+  const videoText = await (await proxy.handleRequest(new URL(videoLine))).text();
+
+  const keyUriMatch = videoText.match(/#EXT-X-KEY:.*URI="([^"]+)"/);
+  const mapUriMatch = videoText.match(/#EXT-X-MAP:.*URI="([^"]+)"/);
+  if (!keyUriMatch || !mapUriMatch) throw new Error("expected proxied KEY and MAP URIs");
+  assertEq(keyUriMatch[1].startsWith("http://127.0.0.1:47832/hls/asset?sid="), true);
+  assertEq(mapUriMatch[1].startsWith("http://127.0.0.1:47832/hls/asset?sid="), true);
+
+  // Fetch proxied KEY and MAP through /hls/asset
+  const keyRes = await proxy.handleRequest(new URL(keyUriMatch[1]));
+  assertEq(keyRes.status, 200);
+  assertEq((await keyRes.arrayBuffer()).byteLength, 16);
+
+  const mapRes = await proxy.handleRequest(new URL(mapUriMatch[1]));
+  assertEq(mapRes.status, 200);
+  assertEq((await mapRes.arrayBuffer()).byteLength, 8);
+
+  // Fetch lazy-loaded EXT-X-MEDIA audio playlist and verify it reuses the deduplicated KEY asset
+  const audioRes = await proxy.handleRequest(new URL(audioUriMatch[1]));
+  assertEq(audioRes.status, 200);
+  const audioText = await audioRes.text();
+  const audioKeyMatch = audioText.match(/#EXT-X-KEY:.*URI="([^"]+)"/);
+  assertEq(audioKeyMatch?.[1], keyUriMatch[1], "deduplicated KEY asset URI");
+});
+
+Deno.test("/hls/seg aborts stalled upstream fetches cleanly after segmentTimeoutMs", async () => {
+  const disguisedSeg = makeTsBuffer(24, 4);
+  let hangSegments = false;
+
+  const mockFetch: typeof fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith("index.m3u8")) {
+      return Promise.resolve(new Response("#EXTM3U\n#EXTINF:4.0,\nseg0.png\n"));
+    }
+    if (!hangSegments) {
+      return Promise.resolve(new Response(disguisedSeg.slice()));
+    }
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      }, { once: true });
+    });
+  };
+
+  const proxy = new HlsProxy("http://127.0.0.1:47832", () => {}, mockFetch, 5000, 60);
+  const mediaUrl = await proxy.maybeCreateDisguisedHlsProxy(
+    "https://cdn.example/index.m3u8",
+    "https://embed.example/watch",
+    "TestUA/1.0",
+  );
+  if (!mediaUrl) throw new Error("expected media proxy URL");
+  const mediaText = await (await proxy.handleRequest(new URL(mediaUrl))).text();
+  const segLine = mediaText.split("\n").find((l) => l.startsWith("http://127.0.0.1:47832/hls/seg?"));
+  if (!segLine) throw new Error("expected segment URL");
+
+  hangSegments = true;
+  const start = performance.now();
+  const res = await proxy.handleRequest(new URL(segLine));
+  const elapsed = performance.now() - start;
+
+  assertEq(res.status, 502, "hung segment fetch should return 502");
+  assertEq(elapsed < 300, true, `expected prompt timeout, took ${elapsed.toFixed(1)}ms`);
+});

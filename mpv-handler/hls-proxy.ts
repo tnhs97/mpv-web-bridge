@@ -6,7 +6,8 @@ export interface HlsSession {
   referer: string;
   ua: string;
   masterText?: string;
-  variants: string[]; // variant media playlist URLs
+  variants: string[]; // variant & EXT-X-MEDIA playlist URLs
+  assets: string[]; // EXT-X-KEY / EXT-X-MAP upstream URLs
   segmentsByVariant: Map<number, string[]>;
   cachedMediaText: Map<number, string>;
 }
@@ -15,6 +16,7 @@ export const HLS_SESSION_TTL_MS = 6 * 60 * 60 * 1000;
 export const MAX_HLS_SESSIONS = 20;
 export const TS_PROBE_LIMIT = 2048;
 export const HLS_PROBE_BUDGET_MS = 5000;
+export const HLS_SEGMENT_TIMEOUT_MS = 15_000;
 
 export function extractOrigin(url: string): string {
   try {
@@ -73,8 +75,39 @@ export function resolveAbsUrl(base: string, rel: string): string {
   }
 }
 
-export function rewriteTagUris(line: string, baseUrl: string): string {
-  return line.replace(/URI="([^"]+)"/gi, (_m, uri) => `URI="${resolveAbsUrl(baseUrl, uri)}"`);
+export interface TagRewriteContext {
+  localBase: string;
+  sid: string;
+  assetsOut?: string[];
+  variantsOut?: string[];
+}
+
+function indexOrPush(list: string[], value: string): number {
+  const existing = list.indexOf(value);
+  if (existing >= 0) return existing;
+  list.push(value);
+  return list.length - 1;
+}
+
+export function rewriteTagUris(
+  line: string,
+  baseUrl: string,
+  ctx?: TagRewriteContext,
+): string {
+  const isAssetTag = Boolean(ctx?.assetsOut) && /^#EXT-X-(?:KEY|MAP)\b/i.test(line);
+  const isMediaTag = Boolean(ctx?.variantsOut) && /^#EXT-X-MEDIA\b/i.test(line);
+  return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+    const abs = resolveAbsUrl(baseUrl, uri);
+    if (isAssetTag && ctx?.assetsOut) {
+      const k = indexOrPush(ctx.assetsOut, abs);
+      return `URI="${ctx.localBase}/hls/asset?sid=${ctx.sid}&k=${k}"`;
+    }
+    if (isMediaTag && ctx?.variantsOut) {
+      const v = indexOrPush(ctx.variantsOut, abs);
+      return `URI="${ctx.localBase}/hls/media?sid=${ctx.sid}&v=${v}"`;
+    }
+    return `URI="${abs}"`;
+  });
 }
 
 export function looksLikeHlsCandidate(url: string, referer: string): boolean {
@@ -110,8 +143,12 @@ export function rewriteMediaPlaylist(
   variantIdx: number,
   segmentsOut: string[],
   localBase: string,
+  assetsOut?: string[],
 ): string {
   const outLines: string[] = [];
+  const tagCtx: TagRewriteContext | undefined = assetsOut
+    ? { localBase, sid, assetsOut }
+    : undefined;
   for (const raw of playlist.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) {
@@ -119,7 +156,7 @@ export function rewriteMediaPlaylist(
       continue;
     }
     if (line.startsWith("#")) {
-      outLines.push(rewriteTagUris(line, playlistUrl));
+      outLines.push(rewriteTagUris(line, playlistUrl, tagCtx));
       continue;
     }
     const absUrl = resolveAbsUrl(playlistUrl, line);
@@ -138,6 +175,7 @@ export class HlsProxy {
     private readonly logLine: (msg: string) => void = () => {},
     private readonly fetchFn: typeof fetch = fetch,
     private readonly probeBudgetMs: number = HLS_PROBE_BUDGET_MS,
+    private readonly segmentTimeoutMs: number = HLS_SEGMENT_TIMEOUT_MS,
   ) {}
 
   pruneSessions() {
@@ -253,12 +291,19 @@ export class HlsProxy {
 
       this.pruneSessions();
       const sid = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+      const assets: string[] = [];
+      const masterTagCtx: TagRewriteContext = {
+        localBase: this.localBase,
+        sid,
+        assetsOut: assets,
+        variantsOut: variants,
+      };
       let vCounter = 0;
       const rewrittenMaster = lines
         .map((raw) => {
           const line = raw.trim();
           if (!line) return "";
-          if (line.startsWith("#")) return rewriteTagUris(line, url);
+          if (line.startsWith("#")) return rewriteTagUris(line, url, masterTagCtx);
           const idx = vCounter++;
           return `${this.localBase}/hls/media?sid=${sid}&v=${idx}`;
         })
@@ -271,6 +316,7 @@ export class HlsProxy {
         ua,
         masterText: rewrittenMaster,
         variants,
+        assets,
         segmentsByVariant: new Map(),
         cachedMediaText: new Map(),
       };
@@ -278,7 +324,7 @@ export class HlsProxy {
       const segs0: string[] = [];
       session.cachedMediaText.set(
         0,
-        rewriteMediaPlaylist(firstMediaText, variants[0], sid, 0, segs0, this.localBase),
+        rewriteMediaPlaylist(firstMediaText, variants[0], sid, 0, segs0, this.localBase, assets),
       );
       session.segmentsByVariant.set(0, segs0);
       this.sessions.set(sid, session);
@@ -300,7 +346,8 @@ export class HlsProxy {
     this.pruneSessions();
     const sid = crypto.randomUUID().replace(/-/g, "").slice(0, 12);
     const segs: string[] = [];
-    const rewritten = rewriteMediaPlaylist(text, url, sid, 0, segs, this.localBase);
+    const assets: string[] = [];
+    const rewritten = rewriteMediaPlaylist(text, url, sid, 0, segs, this.localBase, assets);
 
     const session: HlsSession = {
       id: sid,
@@ -308,6 +355,7 @@ export class HlsProxy {
       referer,
       ua,
       variants: [url],
+      assets,
       segmentsByVariant: new Map([[0, segs]]),
       cachedMediaText: new Map([[0, rewritten]]),
     };
@@ -343,7 +391,15 @@ export class HlsProxy {
         const rawText = await this.fetchTextQuick(variantUrl, session.referer, session.ua);
         if (!rawText) return new Response("Failed to fetch variant playlist", { status: 502 });
         const segs: string[] = [];
-        body = rewriteMediaPlaylist(rawText, variantUrl, session.id, vIdx, segs, this.localBase);
+        body = rewriteMediaPlaylist(
+          rawText,
+          variantUrl,
+          session.id,
+          vIdx,
+          segs,
+          this.localBase,
+          session.assets,
+        );
         session.segmentsByVariant.set(vIdx, segs);
         session.cachedMediaText.set(vIdx, body);
       }
@@ -351,6 +407,32 @@ export class HlsProxy {
         status: 200,
         headers: { "Content-Type": "application/vnd.apple.mpegurl" },
       });
+    }
+
+    if (reqUrl.pathname === "/hls/asset") {
+      const kIdx = Number(reqUrl.searchParams.get("k") ?? "-1");
+      if (!Number.isInteger(kIdx) || kIdx < 0 || kIdx >= session.assets.length) {
+        return new Response("Invalid asset", { status: 400 });
+      }
+      const assetUrl = session.assets[kIdx];
+      try {
+        const upstream = await this.fetchFn(assetUrl, {
+          headers: buildUpstreamHeaders(session.referer, session.ua),
+          signal: AbortSignal.timeout(this.segmentTimeoutMs),
+        });
+        if (!upstream.ok) {
+          await upstream.body?.cancel();
+          return new Response("Upstream asset error", { status: upstream.status || 502 });
+        }
+        return new Response(upstream.body, {
+          status: 200,
+          headers: {
+            "Content-Type": upstream.headers.get("content-type") || "application/octet-stream",
+          },
+        });
+      } catch {
+        return new Response("Asset fetch failed", { status: 502 });
+      }
     }
 
     if (reqUrl.pathname === "/hls/seg") {
@@ -361,10 +443,14 @@ export class HlsProxy {
         return new Response("Invalid segment", { status: 400 });
       }
       const segUrl = segs[segIdx];
+      const ac = new AbortController();
+      const timeoutId = setTimeout(() => ac.abort(), this.segmentTimeoutMs);
       try {
         const upstream = await this.fetchFn(segUrl, {
           headers: buildUpstreamHeaders(session.referer, session.ua),
+          signal: ac.signal,
         });
+        clearTimeout(timeoutId);
         if (!upstream.ok || !upstream.body) {
           await upstream.body?.cancel();
           return new Response("Upstream segment error", { status: upstream.status || 502 });
@@ -413,6 +499,7 @@ export class HlsProxy {
             }
           },
           cancel() {
+            ac.abort();
             reader.cancel().catch(() => {});
           },
         });
@@ -422,6 +509,7 @@ export class HlsProxy {
           headers: { "Content-Type": "video/mp2t" },
         });
       } catch {
+        clearTimeout(timeoutId);
         return new Response("Segment fetch failed", { status: 502 });
       }
     }
