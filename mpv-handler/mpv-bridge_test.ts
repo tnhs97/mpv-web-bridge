@@ -1,4 +1,5 @@
 import {
+  buildTileArgs,
   createBridgeHandler,
   getTwitchChannel,
   isKickLiveUrl,
@@ -228,4 +229,28 @@ Deno.test("/play deduplicates concurrent identical non-YouTube launches", async 
   // which cleans up its launch lock cleanly.
   const firstRes = await first;
   assertEq(firstRes.status, 500);
+});
+
+Deno.test("buildTileArgs forwards MinMpvStartUtcMs and MinChatStartUtcMs for Streamlink tiling", () => {
+  const args = buildTileArgs("C:\\mpv\\tile-windows.ps1", {
+    mpvPid: 0,
+    chatPid: 1234,
+    chatProcName: "chatterino",
+    minMpvStartUtcMs: 1700000005000,
+    minChatStartUtcMs: 1700000004000,
+  });
+  assertEq(args.includes("-MinMpvStartUtcMs"), true);
+  assertEq(args[args.indexOf("-MinMpvStartUtcMs") + 1], "1700000005000");
+  assertEq(args.includes("-MinChatStartUtcMs"), true);
+  assertEq(args[args.indexOf("-MinChatStartUtcMs") + 1], "1700000004000");
+
+  const ytArgs = buildTileArgs("C:\\mpv\\tile-windows.ps1", {
+    mpvPid: 4567,
+    chatPid: 8901,
+    chatProcName: "msedge",
+    chatTitle: "jNQXAC9IVRw",
+  });
+  assertEq(ytArgs.includes("-ChatTitle"), true);
+  assertEq(ytArgs.includes("-MinMpvStartUtcMs"), false);
+  assertEq(ytArgs.includes("-MinChatStartUtcMs"), false);
 });

@@ -151,26 +151,43 @@ function launchYouTubeCommentsWindow(
   }
 }
 
+export interface TileOptions {
+  mpvPid: number;
+  chatPid: number;
+  chatProcName?: string;
+  chatTitle?: string;
+  minMpvStartUtcMs?: number;
+  minChatStartUtcMs?: number;
+}
+
+export function buildTileArgs(tilerPath: string, opts: TileOptions): string[] {
+  const args = [
+    "-NoProfile",
+    "-ExecutionPolicy", "Bypass",
+    "-WindowStyle", "Hidden",
+    "-File", tilerPath,
+    "-MpvPid", String(opts.mpvPid),
+    "-ChatPid", String(opts.chatPid),
+    "-ChatProcName", opts.chatProcName ?? "chatterino",
+  ];
+  if (opts.chatTitle) args.push("-ChatTitle", opts.chatTitle);
+  if (opts.minMpvStartUtcMs && opts.minMpvStartUtcMs > 0) {
+    args.push("-MinMpvStartUtcMs", String(opts.minMpvStartUtcMs));
+  }
+  if (opts.minChatStartUtcMs && opts.minChatStartUtcMs > 0) {
+    args.push("-MinChatStartUtcMs", String(opts.minChatStartUtcMs));
+  }
+  return args;
+}
+
 function tileSideBySide(
-  mpvPid: number,
-  chatPid: number,
-  chatProcName = "chatterino",
-  chatTitle = "",
+  opts: TileOptions,
   logLine: (msg: string) => void = defaultLogLine,
 ) {
   const tiler = `${scriptDir}\\tile-windows.ps1`;
   if (!fileExists(tiler)) return;
   try {
-    const args = [
-      "-NoProfile",
-      "-ExecutionPolicy", "Bypass",
-      "-WindowStyle", "Hidden",
-      "-File", tiler,
-      "-MpvPid", String(mpvPid),
-      "-ChatPid", String(chatPid),
-      "-ChatProcName", chatProcName,
-    ];
-    if (chatTitle) args.push("-ChatTitle", chatTitle);
+    const args = buildTileArgs(tiler, opts);
     const child = new Deno.Command("powershell.exe", {
       args,
       cwd: scriptDir,
@@ -405,6 +422,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const youtubeArgs: string[] = [];
         const env = ytVideoId ? youtube.launch(ytVideoId, url, youtubeArgs) : undefined;
 
+        const chatLaunchUtcMs = twitchChannel ? Date.now() : 0;
         const chatPid = twitchChannel ? launchChatterino(mpvDir, twitchChannel, logLine) : null;
         const ytIpcId = ytVideoId ? `yt_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
         const ytWinPid = ytVideoId && ytIpcId
@@ -421,6 +439,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           if (isTwitchLive) slArgs.push("--twitch-low-latency");
           slArgs.push(url, "best");
           logLine(`Launching streamlink for ${url}`);
+          const streamlinkLaunchUtcMs = Date.now();
           const child = new Deno.Command("streamlink", {
             args: slArgs,
             cwd: mpvDir,
@@ -433,7 +452,18 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
             unlockLaunch();
           });
           child.unref();
-          if (chatPid !== null) tileSideBySide(0, chatPid, "chatterino", "", logLine);
+          if (chatPid !== null) {
+            tileSideBySide(
+              {
+                mpvPid: 0,
+                chatPid,
+                chatProcName: "chatterino",
+                minMpvStartUtcMs: streamlinkLaunchUtcMs,
+                minChatStartUtcMs: chatLaunchUtcMs,
+              },
+              logLine,
+            );
+          }
           return jsonResponse({ ok: true, launcher: "streamlink", chat: chatPid !== null });
         }
 
@@ -476,9 +506,25 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         });
         child.unref();
         if (chatPid !== null) {
-          tileSideBySide(mpvPid, chatPid, "chatterino", "", logLine);
+          tileSideBySide(
+            {
+              mpvPid,
+              chatPid,
+              chatProcName: "chatterino",
+              minChatStartUtcMs: chatLaunchUtcMs,
+            },
+            logLine,
+          );
         } else if (ytWinPid !== null && ytVideoId) {
-          tileSideBySide(mpvPid, ytWinPid, "msedge", ytVideoId, logLine);
+          tileSideBySide(
+            {
+              mpvPid,
+              chatPid: ytWinPid,
+              chatProcName: "msedge",
+              chatTitle: ytVideoId,
+            },
+            logLine,
+          );
         }
         return jsonResponse({
           ok: true,

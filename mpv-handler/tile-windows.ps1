@@ -3,7 +3,9 @@ param(
     [int]$ChatPid = 0,
     [string]$ChatProcName = 'chatterino',
     [string]$ChatTitle = '',
-    [int]$ChatWidthPct = 22
+    [int]$ChatWidthPct = 22,
+    [long]$MinMpvStartUtcMs = 0,
+    [long]$MinChatStartUtcMs = 0
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -78,14 +80,19 @@ $wa = $screen.WorkingArea
 $chatW = [Math]::Max(340, [Math]::Min(460, [int]([Math]::Round($wa.Width * $ChatWidthPct / 100.0))))
 $mpvW = $wa.Width - $chatW
 
-function Find-WindowHandle {
-    param([int]$TargetPid, [string]$ProcName, [string]$TitleHint = '')
+function Find-WindowProcess {
+    param(
+        [int]$TargetPid,
+        [string]$ProcName,
+        [string]$TitleHint = '',
+        [long]$MinStartUtcMs = 0
+    )
 
     if ($TargetPid -gt 0) {
         $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
         if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero -and [WinTile]::IsWindowVisible($p.MainWindowHandle)) {
             if (-not $TitleHint -or $p.MainWindowTitle -like "*$TitleHint*") {
-                return $p.MainWindowHandle
+                return $p
             }
         }
     }
@@ -93,19 +100,26 @@ function Find-WindowHandle {
     $procs = Get-Process -Name $ProcName -ErrorAction SilentlyContinue |
         Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and [WinTile]::IsWindowVisible($_.MainWindowHandle) }
 
+    if ($MinStartUtcMs -gt 0) {
+        $minStartUtc = [DateTimeOffset]::FromUnixTimeMilliseconds($MinStartUtcMs).UtcDateTime
+        $procs = $procs | Where-Object {
+            try { $_.StartTime.ToUniversalTime() -ge $minStartUtc } catch { $false }
+        }
+    }
+
     if ($TitleHint) {
         $matched = $procs | Where-Object { $_.MainWindowTitle -like "*$TitleHint*" } | Sort-Object StartTime -Descending
         if ($matched) {
-            return ($matched | Select-Object -First 1).MainWindowHandle
+            return ($matched | Select-Object -First 1)
         }
-        return [IntPtr]::Zero
+        return $null
     }
 
     $candidates = $procs | Sort-Object StartTime -Descending
     if ($candidates) {
-        return ($candidates | Select-Object -First 1).MainWindowHandle
+        return ($candidates | Select-Object -First 1)
     }
-    return [IntPtr]::Zero
+    return $null
 }
 
 function Place-WindowFlush {
@@ -142,24 +156,34 @@ function Place-WindowFlush {
 
 $mpvHwnd = [IntPtr]::Zero
 $chatHwnd = [IntPtr]::Zero
+$chatWasPreExisting = $false
 $mpvDone = $false
 $chatDone = $false
-$deadline = [DateTime]::UtcNow.AddSeconds(10)
+$waitSeconds = if ($MpvPid -eq 0 -and $MinMpvStartUtcMs -gt 0) { 15 } else { 10 }
+$deadline = [DateTime]::UtcNow.AddSeconds($waitSeconds)
 
 while ((-not $mpvDone -or -not $chatDone) -and [DateTime]::UtcNow -lt $deadline) {
     if (-not $mpvDone) {
-        $hMpv = Find-WindowHandle -TargetPid $MpvPid -ProcName 'mpv'
-        if ($hMpv -ne [IntPtr]::Zero) {
-            $mpvHwnd = $hMpv
-            Place-WindowFlush -Hwnd $hMpv -X $wa.Left -Y $wa.Top -W $mpvW -H $wa.Height
+        $mpvProc = Find-WindowProcess -TargetPid $MpvPid -ProcName 'mpv' -MinStartUtcMs $MinMpvStartUtcMs
+        if ($mpvProc -and $mpvProc.MainWindowHandle -ne [IntPtr]::Zero) {
+            $mpvHwnd = $mpvProc.MainWindowHandle
+            Place-WindowFlush -Hwnd $mpvHwnd -X $wa.Left -Y $wa.Top -W $mpvW -H $wa.Height
             $mpvDone = $true
         }
     }
     if (-not $chatDone) {
-        $hChat = Find-WindowHandle -TargetPid $ChatPid -ProcName $ChatProcName -TitleHint $ChatTitle
-        if ($hChat -ne [IntPtr]::Zero) {
-            $chatHwnd = $hChat
-            Place-WindowFlush -Hwnd $hChat -X ($wa.Left + $mpvW) -Y $wa.Top -W $chatW -H $wa.Height -DarkTitleBar:($ChatProcName -eq 'msedge')
+        $chatProc = Find-WindowProcess -TargetPid $ChatPid -ProcName $ChatProcName -TitleHint $ChatTitle
+        if ($chatProc -and $chatProc.MainWindowHandle -ne [IntPtr]::Zero) {
+            $chatHwnd = $chatProc.MainWindowHandle
+            if ($ChatProcName -eq 'chatterino' -and $MinChatStartUtcMs -gt 0) {
+                try {
+                    $minChatUtc = [DateTimeOffset]::FromUnixTimeMilliseconds($MinChatStartUtcMs).UtcDateTime
+                    if ($chatProc.StartTime.ToUniversalTime() -lt $minChatUtc) {
+                        $chatWasPreExisting = $true
+                    }
+                } catch {}
+            }
+            Place-WindowFlush -Hwnd $chatHwnd -X ($wa.Left + $mpvW) -Y $wa.Top -W $chatW -H $wa.Height -DarkTitleBar:($ChatProcName -eq 'msedge')
             $chatDone = $true
         }
     }
@@ -169,7 +193,8 @@ while ((-not $mpvDone -or -not $chatDone) -and [DateTime]::UtcNow -lt $deadline)
 }
 
 # Stay alive silently and close the paired comment/chat window when mpv exits
-if ($mpvHwnd -ne [IntPtr]::Zero -and $chatHwnd -ne [IntPtr]::Zero) {
+# (unless Chatterino was already running before this launch and may hold other tabs)
+if ($mpvHwnd -ne [IntPtr]::Zero -and $chatHwnd -ne [IntPtr]::Zero -and -not $chatWasPreExisting) {
     while ([WinTile]::IsWindow($chatHwnd)) {
         if (-not [WinTile]::IsWindow($mpvHwnd)) {
             [WinTile]::PostMessage($chatHwnd, [WinTile]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
