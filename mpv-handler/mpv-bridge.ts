@@ -40,13 +40,63 @@ function resolveMpv(): { mpvExe: string; mpvDir: string } {
   return { mpvExe: "mpv.exe", mpvDir: parentDir };
 }
 
-function defaultLogLine(msg: string) {
+const MAX_LOG_BYTES = 512 * 1024;
+
+export function sanitizeReferer(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.replace(/[\r\n]/g, "").trim();
+  if (!/^https?:\/\//i.test(cleaned)) return "";
   try {
+    const u = new URL(cleaned);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    u.hash = "";
+    return u.href;
+  } catch {
+    return "";
+  }
+}
+
+export function redactUrlsInLog(msg: string, debug = false): string {
+  if (debug) return msg;
+  return msg.replace(/https?:\/\/[^\s"']+/gi, (raw) => {
+    try {
+      const u = new URL(raw);
+      return u.search ? `${u.origin}${u.pathname}?<redacted>` : raw;
+    } catch {
+      return raw;
+    }
+  });
+}
+
+export function appendLogFile(
+  filePath: string,
+  msg: string,
+  maxBytes = MAX_LOG_BYTES,
+  debug = false,
+) {
+  try {
+    try {
+      const stat = Deno.statSync(filePath);
+      if (stat.isFile && stat.size >= maxBytes) {
+        try {
+          Deno.renameSync(filePath, `${filePath}.1`);
+        } catch {
+          Deno.writeTextFileSync(filePath, "");
+        }
+      }
+    } catch {
+      // File does not exist yet
+    }
     const ts = new Date().toISOString();
-    Deno.writeTextFileSync(logFile, `[${ts}] ${msg}\n`, { append: true });
+    Deno.writeTextFileSync(filePath, `[${ts}] ${redactUrlsInLog(msg, debug)}\n`, { append: true });
   } catch {
     // Ignore log write failures
   }
+}
+
+function defaultLogLine(msg: string) {
+  const debug = Deno.env.get("MPV_BRIDGE_DEBUG_LOG") === "1";
+  appendLogFile(logFile, msg, MAX_LOG_BYTES, debug);
 }
 
 export const RESERVED_TWITCH = new Set([
@@ -428,11 +478,8 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         return jsonResponse({ ok: false, error: "Invalid playback position" }, 400);
       }
 
-      // Strip URL #fragment from Referer (browsers never send fragments in HTTP Referer)
-      const referer =
-        typeof payload.referer === "string" && /^https?:\/\//i.test(payload.referer.trim())
-          ? payload.referer.trim().replace(/#.*$/, "")
-          : "";
+      // Strip CRLF and URL #fragment from Referer (browsers never send fragments in HTTP Referer)
+      const referer = sanitizeReferer(payload.referer);
       const ua =
         typeof payload.ua === "string" ? payload.ua.replace(/[\r\n]/g, "").trim() : "";
 

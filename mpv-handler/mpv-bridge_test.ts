@@ -1,10 +1,13 @@
 import {
+  appendLogFile,
   buildTileArgs,
   createBridgeHandler,
   getTwitchChannel,
   isKickLiveUrl,
+  redactUrlsInLog,
   RESERVED_TWITCH,
   resolveTileCommand,
+  sanitizeReferer,
 } from "./mpv-bridge.ts";
 import { HlsProxy } from "./hls-proxy.ts";
 
@@ -276,4 +279,34 @@ Deno.test("resolveTileCommand prefers native tile-windows.exe and falls back to 
   assertEq(psCmd.args.includes("-MinMpvStartUtcMs"), true);
 
   assertEq(resolveTileCommand("C:\\mpv", opts, () => false), null);
+});
+
+Deno.test("sanitizeReferer strips CRLF/fragment, redactUrlsInLog hides query tokens, and appendLogFile rotates", () => {
+  assertEq(
+    sanitizeReferer("https://site.example/watch?a=1#frag\r\nX-Injected: 1"),
+    "https://site.example/watch?a=1",
+  );
+  assertEq(sanitizeReferer("javascript:alert(1)"), "");
+  assertEq(sanitizeReferer(""), "");
+
+  const line = "Launching mpv: mpv.exe -- https://cdn.example/video.m3u8?token=secret&sig=123";
+  assertEq(
+    redactUrlsInLog(line),
+    "Launching mpv: mpv.exe -- https://cdn.example/video.m3u8?<redacted>",
+  );
+  assertEq(redactUrlsInLog(line, true), line);
+
+  const dir = Deno.makeTempDirSync();
+  try {
+    const logPath = `${dir}\\bridge.log`;
+    appendLogFile(logPath, "first line https://cdn.example/a?secret=1", 64);
+    appendLogFile(logPath, "second line triggers rotation", 64);
+    const rotated = Deno.readTextFileSync(`${logPath}.1`);
+    const current = Deno.readTextFileSync(logPath);
+    assertEq(rotated.includes("secret=1"), false, "query token must be redacted in rotated log");
+    assertEq(rotated.includes("?<redacted>"), true);
+    assertEq(current.includes("second line triggers rotation"), true);
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
 });

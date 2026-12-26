@@ -212,7 +212,7 @@ The bridge binds to IPv4 loopback. `POST /play`, `POST /yt/prefetch` and `GET /y
 
 </details>
 
-The userscript matches HTTP(S) pages so it can offer per-site controls. Embedded frames stay idle when no custom domains are whitelisted (and when the top-level origin is known not to be whitelisted). Only enable forwarding on sites you trust. `mpv-handler\bridge.log` can contain full URLs, query strings, referrers and launch arguments. Redact it before sharing.
+The userscript matches HTTP(S) pages so it can offer per-site controls. Embedded frames stay idle when no custom domains are whitelisted (and when the top-level origin is known not to be whitelisted). Only enable forwarding on sites you trust. `mpv-handler\bridge.log` rotates at 512 KiB and redacts URL query strings by default (set `MPV_BRIDGE_DEBUG_LOG=1` to log full URLs). Still review logs before sharing.
 
 ## Troubleshooting
 
