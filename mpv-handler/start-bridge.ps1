@@ -9,14 +9,6 @@ if (-not (Test-Path -LiteralPath $denoExe -PathType Leaf)) {
 }
 $bridgeScript = Join-Path $scriptDir 'mpv-bridge.ts'
 
-$argsList = @(
-    'run',
-    '--allow-net',
-    '--allow-run',
-    '--allow-env',
-    '--allow-read',
-    '--allow-write',
-    $bridgeScript
-)
+$argString = "run --allow-net --allow-run --allow-env --allow-read --allow-write `"$bridgeScript`""
 
-Start-Process -FilePath $denoExe -ArgumentList $argsList -WorkingDirectory $scriptDir -WindowStyle Hidden
+Start-Process -FilePath $denoExe -ArgumentList $argString -WorkingDirectory $scriptDir -WindowStyle Hidden
