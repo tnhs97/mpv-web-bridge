@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Deno type check
+        run: deno task check
+
+      - name: Deno lint
+        run: deno lint mpv-handler
+
+      - name: Deno unit tests
+        run: deno task test
+
+      - name: Userscript syntax and offline replay tests
+        run: |
+          node --check userscript/mpv-forwarder.user.js
+          node --test .agents/skills/fix-stream/scripts/replay.test.mjs
+
+      - name: Rust helpers check (-D warnings)
+        shell: pwsh
+        run: |
+          rustc --crate-type bin --emit=metadata -D warnings mpv-handler/youtube_cache.rs -o "$env:TEMP\youtube_cache.rmeta"
+          rustc --crate-type bin --emit=metadata -D warnings mpv-handler/tile_windows.rs -o "$env:TEMP\tile_windows.rmeta"
+
+      - name: PowerShell scripts syntax check
+        shell: pwsh
+        run: |
+          foreach ($f in @('mpv-handler\tile-windows.ps1', 'mpv-handler\start-bridge.ps1')) {
+            $errors = $null; $tokens = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_ }
+              exit 1
+            }
+          }
