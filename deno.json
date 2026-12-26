@@ -1,6 +1,7 @@
 {
   "lock": true,
   "lint": {
+    "include": ["mpv-handler"],
     "rules": {
       "exclude": ["no-import-prefix"]
     }

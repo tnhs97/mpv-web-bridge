@@ -137,14 +137,15 @@ test("fetch sniffer bounds stream reads to 4 KiB when Content-Length is absent",
           body: {
             getReader() {
               return {
-                async read() {
+                read() {
                   pullCount++;
-                  if (pullCount > 50) return { done: true, value: undefined };
+                  if (pullCount > 50) return Promise.resolve({ done: true, value: undefined });
                   bytesRead += chunk.byteLength;
-                  return { done: false, value: chunk };
+                  return Promise.resolve({ done: false, value: chunk });
                 },
-                async cancel() {
+                cancel() {
                   cancelled = true;
+                  return Promise.resolve();
                 },
               };
             },
