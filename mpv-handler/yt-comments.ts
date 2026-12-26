@@ -837,17 +837,24 @@ function renderCommentNode(c) {
   }
 
   if (c.replyToken && c.replyCount > 0) {
+    const viewLabel = "View " + c.replyCount + (c.replyCount === 1 ? " reply" : " replies");
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "reply-toggle";
-    toggle.textContent = "View " + c.replyCount + (c.replyCount === 1 ? " reply" : " replies");
+    toggle.textContent = viewLabel;
     let loaded = false;
+    let loading = false;
     let repliesBox = null;
     toggle.addEventListener("click", async () => {
+      if (loading) return;
       if (loaded && repliesBox) {
-        repliesBox.style.display = repliesBox.style.display === "none" ? "block" : "none";
+        const hiding = repliesBox.style.display !== "none";
+        repliesBox.style.display = hiding ? "none" : "block";
+        toggle.textContent = hiding ? viewLabel : "Hide replies";
         return;
       }
+      loading = true;
+      toggle.disabled = true;
       toggle.textContent = "Loading replies...";
       try {
         const res = await fetch("/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&c=" + encodeURIComponent(c.replyToken), {
@@ -864,6 +871,9 @@ function renderCommentNode(c) {
         toggle.textContent = "Hide replies";
       } catch {
         toggle.textContent = "Failed to load replies";
+      } finally {
+        loading = false;
+        toggle.disabled = false;
       }
     });
     foot.appendChild(toggle);
@@ -876,6 +886,8 @@ function renderCommentNode(c) {
 
 let currentSort = "top";
 let sortTokensMap = {};
+let loadSeq = 0;
+let activeLoadController = null;
 
 sortBar.querySelectorAll(".sort-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -889,21 +901,27 @@ sortBar.querySelectorAll(".sort-btn").forEach((btn) => {
 });
 
 async function loadComments(continuation = null, append = false, sort = currentSort) {
+  const seq = ++loadSeq;
   if (!append) {
+    if (activeLoadController) activeLoadController.abort();
     listEl.innerHTML = '<div class="status">Loading comments...</div>';
     loadMoreBtn.style.display = "none";
   } else {
     loadMoreBtn.disabled = true;
     loadMoreBtn.textContent = "Loading...";
   }
+  const controller = new AbortController();
+  activeLoadController = controller;
 
   try {
     let apiUrl = "/yt/comments/api?v=" + encodeURIComponent(VIDEO_ID) + "&sort=" + encodeURIComponent(sort);
     if (continuation) apiUrl += "&c=" + encodeURIComponent(continuation);
     const res = await fetch(apiUrl, {
       headers: { "X-MPV-Bridge": "1" },
+      signal: controller.signal,
     });
     const data = await res.json();
+    if (seq !== loadSeq) return;
 
     if (data.title) {
       titleEl.textContent = data.title;
@@ -934,6 +952,7 @@ async function loadComments(continuation = null, append = false, sort = currentS
     loadMoreBtn.disabled = false;
     loadMoreBtn.textContent = "Load more comments";
   } catch (err) {
+    if (seq !== loadSeq || (err && err.name === "AbortError")) return;
     if (!append) listEl.innerHTML = '<div class="status">Failed to load comments.</div>';
     loadMoreBtn.disabled = false;
     loadMoreBtn.textContent = "Retry loading more";

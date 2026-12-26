@@ -1,6 +1,7 @@
 import {
   extractYouTubeVideoId,
   parseInnerTubeCommentsPage,
+  renderYouTubeCommentsHtml,
   seekMpvViaPipe,
 } from "./yt-comments.ts";
 
@@ -151,4 +152,13 @@ Deno.test("seekMpvViaPipe rejects invalid input and returns false on NotFound wi
   // Runs without --allow-run, so any PowerShell fallback attempt would throw PermissionDenied.
   const nonexistent = await seekMpvViaPipe("nonexistent_test_pipe_999999", 15);
   assertEq(nonexistent, false);
+});
+
+Deno.test("comments HTML includes reply toggle reset, double-click guard, and sort sequencing", () => {
+  const html = renderYouTubeCommentsHtml("jNQXAC9IVRw", "yt_abc12345");
+  assertEq(html.includes('toggle.textContent = hiding ? viewLabel : "Hide replies"'), true);
+  assertEq(html.includes("toggle.disabled = true;"), true);
+  assertEq(html.includes("const seq = ++loadSeq;"), true);
+  assertEq(html.includes("if (seq !== loadSeq) return;"), true);
+  assertEq(html.includes('"X-MPV-Bridge": "1"'), true);
 });
