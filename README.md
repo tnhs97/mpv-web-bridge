@@ -248,4 +248,21 @@ node --check userscript/mpv-forwarder.user.js
 
 [Reproduce the benchmarks and recovery tests](docs/youtube-startup.md#reproduce) with Edge, Playwright, Node, Python and psutil. These tests contact YouTube and open short muted mpv windows.
 
+### Repair a custom stream with Codex, Claude Code or Antigravity CLI
+
+Open this checkout and give the [fix-stream skill](.agents/skills/fix-stream/SKILL.md) a watch page URL and an optional symptom. Use a public page link without credentials or signed media parameters.
+
+In Claude Code or Antigravity CLI, type `/fix-stream https://example.com/watch/123`. Antigravity discovers the shared skill directly. [Claude Code's entry point](.claude/skills/fix-stream/SKILL.md) loads the same instructions.
+
+In Codex, use `$fix-stream`.
+
+```text
+$fix-stream https://example.com/watch/123
+$fix-stream https://example.com/watch/123 — detects audio only
+$fix-stream https://example.com/watch/123 — stopped working after switching servers
+$fix-stream https://example.com/watch/123 — browser plays fine but mpv fails
+```
+
+The skill traces custom-site playback, applies a targeted repair and runs regression checks. Live verification requires access to the player, installed userscript, bridge and mpv. [Offline replay](.agents/skills/fix-stream/references/detection-workflow.md#offline-replay) uses synthetic events and Node without launching mpv.
+
 [MIT license](LICENSE)

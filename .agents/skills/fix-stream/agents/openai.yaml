@@ -1,0 +1,4 @@
+interface:
+  display_name: "Fix Stream"
+  short_description: "Diagnose and repair custom-site playback in mpv"
+  default_prompt: "Use $fix-stream to reproduce and repair forwarding for this custom video page."
