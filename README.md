@@ -227,10 +227,7 @@ The userscript matches HTTP(S) pages so it can offer per-site controls. Embedded
 
 ### Update, stop or roll back
 
-After updating the checkout, rebuild the adapter if its source changed, restart the bridge, update the userscript and reload the relevant tabs. To stop only the bridge, identify the `deno.exe` process whose command line ends in `mpv-bridge.ts` in Task Manager and end that process.
-
-> [!WARNING]
-> `mpv-handler\restart-bridge.bat` forcibly stops **every** `deno.exe` process. Use it only when no unrelated Deno jobs are running.
+After updating the checkout, rebuild the adapter if its source changed, run `.\mpv-handler\restart-bridge.bat` (which stops only the `mpv-bridge.ts` Deno process), update the userscript and reload the relevant tabs.
 
 Run `.\mpv-handler\uninstall-autostart.bat` to remove the sign-in entry. It leaves the current process running. To return to direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. See the [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
 

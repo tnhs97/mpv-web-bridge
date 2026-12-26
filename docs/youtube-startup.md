@@ -6,7 +6,7 @@ The fastest path is to finish extraction while the watch page is open. After 10 
 
 1. Keep the portable mpv directory, including yt-dlp.exe and deno.exe. The bridge recognizes the existing unpacked build at `yt-dlp-fast/<size>-<mtime>/yt-dlp.exe` under that directory. Size is the packed file's byte length and mtime is its Unix modification time in milliseconds. Use only trusted local binaries. The name is a version match, not an integrity check. When absent, the packed executable works too.
 2. From the repository root run `rustc -O mpv-handler/youtube_cache.rs -o mpv-handler/youtube-cache.exe` with Rust for Windows. This helper uses only the standard library. It is built locally and ignored by Git. Without it or the retry script, mpv runs yt-dlp directly.
-3. Restart just the bridge. The existing restart batch file stops **all** Deno processes, so avoid it if other Deno tasks are running. The normal entry point for a stopped bridge is `mpv-handler/start-bridge.vbs`. Check [health](http://127.0.0.1:47832/health) for `youtube.cache`, `youtube.unpacked` and `youtube.prefetch`.
+3. Restart the bridge with `mpv-handler/restart-bridge.bat` (which stops only `mpv-bridge.ts` and starts it again via `mpv-handler/start-bridge.vbs`). Check [health](http://127.0.0.1:47832/health) for `youtube.cache`, `youtube.unpacked` and `youtube.prefetch`.
 4. Open [the local userscript](http://127.0.0.1:47832/mpv-forwarder.user.js) in the browser with Tampermonkey or Violentmonkey. Update to 2.7.0 and refresh existing YouTube tabs. The link serves the repository copy. Version 2.6.0 benefits from click-time extraction and repeat caching only.
 
 Settings are environment variables read by the bridge. Restart it after any change or after editing mpv's extraction options.

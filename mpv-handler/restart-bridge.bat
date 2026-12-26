@@ -1,7 +1,7 @@
 @echo off
 setlocal
 echo Restarting mpv localhost bridge...
-taskkill /F /IM deno.exe >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='deno.exe'\" | Where-Object { $_.CommandLine -like '*mpv-bridge.ts*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 timeout /t 1 /nobreak >nul
 wscript.exe //nologo "%~dp0start-bridge.vbs"
 timeout /t 1 /nobreak >nul
