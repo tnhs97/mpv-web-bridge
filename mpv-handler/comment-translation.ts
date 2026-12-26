@@ -17,15 +17,41 @@ export async function isNonEnglish(text: string): Promise<boolean> {
   return !!result.language && result.language !== "en" && result.isReliable();
 }
 
-export function blinkExecutable(): string | undefined {
-  const home = Deno.env.get("USERPROFILE");
-  const path = Deno.env.get("BLINK_TRANSLATE_EXE") ||
-    `${home}\\Documents\\softs\\BlinkTranslate\\blink-translate.exe`;
+function isFile(path: string): boolean {
   try {
-    if (Deno.statSync(path).isFile) return path;
+    return Deno.statSync(path).isFile;
   } catch {
-    // BlinkTranslate is optional.
+    return false;
   }
+}
+
+export function blinkExecutable(
+  mpvDir?: string,
+  envGet: (name: string) => string | undefined = (n) => Deno.env.get(n),
+  fileCheck: (path: string) => boolean = isFile,
+): string | undefined {
+  const explicit = envGet("BLINK_TRANSLATE_EXE");
+  if (explicit && fileCheck(explicit)) return explicit;
+
+  const pathEnv = envGet("PATH") || envGet("Path") || "";
+  for (const dir of pathEnv.split(";")) {
+    const trimmed = dir.trim().replace(/^"|"$/g, "").replace(/[\\/]+$/, "");
+    if (!trimmed) continue;
+    const candidate = `${trimmed}\\blink-translate.exe`;
+    if (fileCheck(candidate)) return candidate;
+  }
+
+  if (mpvDir) {
+    const portable = `${mpvDir}\\BlinkTranslate\\blink-translate.exe`;
+    if (fileCheck(portable)) return portable;
+  }
+
+  const home = envGet("USERPROFILE");
+  if (home) {
+    const fallback = `${home}\\Documents\\softs\\BlinkTranslate\\blink-translate.exe`;
+    if (fileCheck(fallback)) return fallback;
+  }
+  return undefined;
 }
 
 export async function translateComment(

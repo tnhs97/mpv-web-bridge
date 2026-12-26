@@ -395,7 +395,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       }
       const sort = reqUrl.searchParams.get("sort") === "new" ? "new" : "top";
       const result = await fetchComments(v, mpvDir, c, sort);
-      if (blinkExecutable()) {
+      if (blinkExecutable(mpvDir)) {
         try {
           for (const comment of result.comments) {
             comment.canTranslate = await isNonEnglish(comment.text);
@@ -415,7 +415,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       if (!size || size > 65536) return jsonResponse({ ok: false }, 413);
       const body = await req.json().catch(() => null);
       if (typeof body?.text !== "string" || !body.text.trim()) return jsonResponse({ ok: false }, 400);
-      const exe = blinkExecutable();
+      const exe = blinkExecutable(mpvDir);
       if (!exe) return jsonResponse({ ok: false }, 503);
       try {
         return jsonResponse({ ok: true, translation: await translateComment(exe, body.text) });
