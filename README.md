@@ -79,7 +79,7 @@ Look for `"ok": true`, `"exists": true` and the expected path to `mpv.exe`. The 
 ### 3. Install the userscript
 
 1. Open [the local userscript](http://127.0.0.1:47832/mpv-forwarder.user.js) with the extension enabled. If it returns 404, import [the script](userscript/mpv-forwarder.user.js) from disk.
-2. Confirm the install or update and allow requests to `127.0.0.1` if prompted. Verify **2.7.0** in the extension dashboard. The local link serves your checkout, while automatic updates follow GitHub `main`.
+2. Confirm the install or update and allow requests to `127.0.0.1` if prompted. Verify **2.8.0** in the extension dashboard. The local link serves your checkout, while automatic updates follow GitHub `main`.
 3. Reload YouTube, play a video and click **▶ mpv**. The browser should pause and mpv should resume near the same frame.
 
 ## Use
