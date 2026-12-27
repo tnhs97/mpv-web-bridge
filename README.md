@@ -91,6 +91,8 @@ Look for `"ok": true`, `"exists": true` and the expected path to `mpv.exe`. The 
 | Press `Alt+M` | Send the hovered HTTP(S) link first. Otherwise send the detected stream or current page. Move off links to transfer playback. The shortcut ignores editable fields. |
 | Choose **Play detected stream / page in mpv** in the extension menu | Transfer the current player without relying on hover or keyboard focus. |
 
+On Windows, the bridge requests keyboard focus once when the new mpv window appears, so you can use playback shortcuts immediately. This requires an mpv build with LuaJIT. You can switch back to the browser normally.
+
 **Player buttons** appear on recognized YouTube watch, Shorts and live pages, Twitch and Kick channel or video paths, Reddit comments, X/Twitter posts and video pages on Vimeo, Bilibili, NicoNico, Dailymotion and TikTok. Instagram, Facebook, SoundCloud, Rumble and Odysee also support URL forwarding via the menu or hotkey. Playback depends on the site's extractor.
 
 **For other sites**, select **Enable ▶ mpv on** the current domain in the extension menu. After the page reloads, play the video to detect its stream. Repeat after switching embed servers. The extension stores allowed domains locally, including their subdomains. To remove a rule, disable it on the domain where you added it.
