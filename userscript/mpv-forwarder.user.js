@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Send to mpv (YouTube, Twitch & Iframe Stream Sniffer)
 // @namespace    local.mpv.forwarder
-// @version      2.8.1
+// @version      2.9.2
 // @description  IDM-style player-anchored button, YouTube/Twitch/Kick thumbnail hover button & hotkey to forward links or sniffed iframe streams (incl. disguised #EXTM3U/DASH) to local mpv HTTP bridge
 // @updateURL    https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
 // @downloadURL  https://raw.githubusercontent.com/tnhs97/mpv-web-bridge/main/userscript/mpv-forwarder.user.js
@@ -460,6 +460,259 @@
     document.addEventListener("visibilitychange", scheduleWatch);
   }
 
+  const gestureKey = "mpv_button_gestures";
+  let gestures = typeof GM_getValue !== "function" || GM_getValue(gestureKey, true) !== false;
+  if (typeof GM_registerMenuCommand === "function" && typeof GM_setValue === "function") {
+    GM_registerMenuCommand("Toggle mpv button gestures", () => {
+      hideGuide();
+      gestures = !gestures;
+      GM_setValue(gestureKey, gestures);
+      showToast("mpv gestures " + (gestures ? "enabled" : "disabled"));
+    });
+  }
+
+  const selected = new Map();
+  let menu, tray, cancelDrag;
+  function queueId(url) {
+    if (typeof url !== "string") return null;
+    const page = new URL(url);
+    if (!isYouTubeHost(page.hostname)) return null;
+    return watchId(url) || page.pathname.match(/^\/shorts\/([\w-]{11})\/?$/)?.[1];
+  }
+
+  function closeMenu() {
+    menu?.remove();
+    menu = null;
+  }
+  document.addEventListener("pointerdown", e => {
+    if (menu && !menu.contains(e.target)) closeMenu();
+  }, true);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && cancelDrag) {
+      cancelDrag();
+      e.stopPropagation();
+    } else if (menu && e.key === "Escape") {
+      e.stopPropagation();
+      closeMenu();
+    }
+  }, true);
+  window.addEventListener("yt-navigate-start", closeMenu);
+
+  function option(panel, title, handler, shortcut = "") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = title;
+    if (shortcut) {
+      const hint = document.createElement("small");
+      hint.textContent = shortcut;
+      button.appendChild(hint);
+    }
+    button.addEventListener("click", e => {
+      e.stopPropagation();
+      closeMenu();
+      handler();
+    });
+    panel.appendChild(button);
+    return button;
+  }
+
+  function renderSelection() {
+    tray?.remove();
+    if (!selected.size) return;
+    tray = document.createElement("div");
+    tray.id = "mpv-selection";
+    const count = document.createElement("strong");
+    count.textContent = selected.size + " selected";
+    tray.appendChild(count);
+    function submit(action) {
+      const snapshot = [...selected];
+      const [first, ...items] = snapshot.map(([, url]) => url);
+      sendToMpv(first, { action, items, fromThumb: true, onSuccess() {
+        for (const [id, url] of snapshot) if (selected.get(id) === url) selected.delete(id);
+        renderSelection();
+      } });
+    }
+    option(tray, "Play selected", () => submit("play"));
+    option(tray, "Append", () => submit("append"));
+    option(tray, "Clear", () => { selected.clear(); renderSelection(); });
+    document.body.appendChild(tray);
+  }
+
+  // The guide, menu and input handlers share the same bindings.
+  const shortcuts = [
+    { id: "play", label: "Play in mpv", click: "Click", arrow: "→" },
+    { id: "append", label: "Append to queue", click: "Shift + click", arrow: "←" },
+    { id: "audio", label: "Audio only", click: "Alt + click", arrow: "↑" },
+    { id: "new", label: "Separate player", click: "Ctrl + click" },
+    { id: "options", label: "More options", click: "Right-click", arrow: "↓" },
+  ];
+  function clickAction(e) {
+    return e.shiftKey ? "append" : e.ctrlKey ? "new" : e.altKey ? "audio" : "play";
+  }
+  function dragAction(start, e) {
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 32) return null;
+    const arrow = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "→" : "←") : (dy < 0 ? "↑" : "↓");
+    return shortcuts.find(s => s.arrow === arrow);
+  }
+
+  let guideTimer, guide, guideOwner;
+  function hideGuide() {
+    clearTimeout(guideTimer);
+    guideOwner?.removeAttribute("aria-describedby");
+    guideOwner = null;
+    guide?.remove();
+    guide = null;
+  }
+  function positionGuide(left, top, above) {
+    const x = Math.min(left, innerWidth - guide.offsetWidth - 8);
+    const y = top + guide.offsetHeight <= innerHeight - 8 ? top : above - guide.offsetHeight;
+    guide.style.left = Math.max(8, x) + "px";
+    guide.style.top = Math.max(8, y) + "px";
+  }
+  function highlightAction(e) {
+    if (!guide || guide.classList.contains("dragging")) return;
+    for (const row of guide.querySelectorAll("[data-action]")) {
+      row.classList.toggle("active", row.dataset.action === clickAction(e));
+    }
+  }
+  function showGuide(btn, target, e) {
+    hideGuide();
+    if (!target || menu || cancelDrag || !btn.getClientRects().length ||
+        (btn.id === "mpv-forwarder-btn" && btnState === "detecting")) return;
+    guideOwner = btn;
+    guide = document.createElement("div");
+    guide.id = "mpv-guide";
+    guide.setAttribute("role", "tooltip");
+    btn.setAttribute("aria-describedby", guide.id);
+    const canQueue = Boolean(queueId(target));
+    for (const s of [{label:"Action", click:"Mouse", arrow:"Drag"}, ...shortcuts]) {
+      if (s.id === "append" && !canQueue) continue;
+      const row = document.createElement("div");
+      if (s.id) row.dataset.action = s.id;
+      for (const value of [s.label, s.click, ...(gestures ? [s.arrow || "—"] : [])]) {
+        const cell = document.createElement("span");
+        cell.textContent = value;
+        row.appendChild(cell);
+      }
+      guide.appendChild(row);
+    }
+    document.body.appendChild(guide);
+    const r = btn.getBoundingClientRect();
+    positionGuide(r.left, r.bottom + 8, r.top - 8);
+    highlightAction(e);
+  }
+  function previewDrag(action, e, target) {
+    if (!action) return hideGuide();
+    if (!guide) {
+      guide = document.createElement("div");
+      guide.id = "mpv-guide";
+      guide.className = "dragging";
+      document.body.appendChild(guide);
+    }
+    const label = action.id === "append" && !queueId(target) ? "Queue unavailable" : action.label;
+    if (guide.dataset.action !== action.id) {
+      guide.dataset.action = action.id;
+      guide.textContent = action.arrow + "  " + label + "   ·   Esc to cancel";
+    }
+    positionGuide(e.clientX + 14, e.clientY + 18, e.clientY - 12);
+  }
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") hideGuide();
+    else highlightAction(e);
+  }, true);
+  document.addEventListener("keyup", highlightAction, true);
+  for (const event of ["scroll", "resize", "blur", "yt-navigate-start"]) {
+    window.addEventListener(event, () => { cancelDrag?.(); hideGuide(); });
+  }
+
+  function bindPlayback(btn, getTarget, launch) {
+    let start, suppress = false;
+    btn.addEventListener("mouseenter", e => {
+      if (start || menu) return;
+      hideGuide();
+      guideTimer = setTimeout(() => showGuide(btn, getTarget(), e), 450);
+    });
+    btn.addEventListener("mouseleave", () => { if (!start) hideGuide(); });
+    btn.addEventListener("focus", e => {
+      if (btn.matches(":focus-visible")) showGuide(btn, getTarget(), e);
+    });
+    btn.addEventListener("blur", hideGuide);
+    function run(target, action, audio = false) {
+      hideGuide();
+      if (!target) return;
+      if (action === "append" && !queueId(target)) {
+        showToast("Queue supports YouTube videos and Shorts", true);
+        return;
+      }
+      launch(target, { action: action === "audio" ? "play" : action,
+        quality: audio || action === "audio" ? "audio" : undefined });
+    }
+    function open(target, x, y) {
+      hideGuide();
+      closeMenu();
+      if (!target) return;
+      const id = queueId(target);
+      menu = document.createElement("div");
+      menu.id = "mpv-options";
+      menu.setAttribute("aria-label", "mpv playback options");
+      for (const s of shortcuts) {
+        if (s.id === "options" || (s.id === "append" && !id)) continue;
+        const hint = s.click + (gestures && s.arrow ? "  ·  Drag " + s.arrow : "");
+        option(menu, s.label, () => run(target, s.id), hint);
+      }
+      if (id) {
+        option(menu, selected.has(id) ? "Deselect video" : "Select video", () => {
+          if (selected.has(id)) selected.delete(id);
+          else if (selected.size < 50) selected.set(id, target);
+          else showToast("Select up to 50 videos", true);
+          renderSelection();
+        });
+      }
+      document.body.appendChild(menu);
+      menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
+      menu.style.top = Math.max(4, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
+      menu.firstChild.focus({ preventScroll: true });
+    }
+    btn.addEventListener("contextmenu", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      open(getTarget(), e.clientX, e.clientY);
+    });
+    btn.addEventListener("pointerdown", e => {
+      hideGuide();
+      suppress = false;
+      if (!gestures || e.button !== 0 || e.pointerType !== "mouse" || e.altKey || e.ctrlKey || e.shiftKey) return;
+      start = { x: e.clientX, y: e.clientY, target: getTarget() };
+      cancelDrag = () => { hideGuide(); start = null; suppress = true; cancelDrag = null; };
+      btn.setPointerCapture(e.pointerId);
+    });
+    const cancel = () => { if (start) cancelDrag?.(); };
+    btn.addEventListener("pointercancel", cancel);
+    btn.addEventListener("lostpointercapture", cancel);
+    btn.addEventListener("pointermove", e => {
+      if (start) previewDrag(dragAction(start, e), e, start.target);
+    });
+    btn.addEventListener("pointerup", e => {
+      if (!start || e.button !== 0) return;
+      const { target } = start;
+      const action = dragAction(start, e);
+      hideGuide();
+      cancelDrag = null;
+      start = null;
+      if (!action) return;
+      suppress = true;
+      if (action.id === "options") open(target, e.clientX, e.clientY);
+      else run(target, action.id);
+    });
+    btn.addEventListener("click", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (suppress && e.detail) { suppress = false; return; }
+      run(getTarget(), clickAction(e), e.altKey && !e.shiftKey);
+    });
+  }
+
   function sendCurrentPlayer() {
     const stream = !isNativeExtractorHost(location.hostname) && detectedStream;
     sendToMpv(stream || location.href, { handoff: true });
@@ -493,6 +746,9 @@
     const body = {
       url,
       startSeconds,
+      quality: options.quality,
+      action: options.action === "play" ? undefined : options.action,
+      items: options.items,
       referer: isObj && target.referer ? target.referer : "",
       ua: isObj && target.ua ? target.ua : "",
     };
@@ -519,7 +775,8 @@
             setButtonState("sent");
             stateResetTimer = setTimeout(() => setButtonState("idle"), 2000);
           }
-          showToast(`Launched mpv ${label}${shortUrl}`);
+          showToast(parsed?.appended ? `Added ${parsed.appended} to mpv queue` :
+            parsed?.duplicate ? "Already launching in mpv" : `Launched mpv ${label}${shortUrl}`);
           if (typeof options.onSuccess === "function") options.onSuccess();
         } else {
           const detail = (parsed && parsed.error) || `HTTP ${res.status}`;
@@ -632,22 +889,20 @@
       btn.id = "mpv-thumb-btn";
       onPillHover(btn, () => activeThumbUrl);
       btn.type = "button";
-      btn.title = "Play this video in mpv";
+      btn.setAttribute("aria-label", "Play this video in mpv");
       setButtonNodes(btn, null, "▶ mpv");
 
       btn.addEventListener("mouseenter", () => clearTimeout(thumbHideTimer));
       btn.addEventListener("mouseleave", () => scheduleHideThumbButton());
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!activeThumbUrl) return;
+      bindPlayback(btn, () => activeThumbUrl, (target, options) => {
 
         clearTimeout(thumbResetTimer);
         btn.classList.remove("is-sent", "is-error");
         btn.classList.add("is-launching");
         setButtonNodes(btn, "mpv-spin", "mpv...");
 
-        sendToMpv(activeThumbUrl, {
+        sendToMpv(target, {
+          ...options,
           fromThumb: true,
           onSuccess() {
             btn.classList.remove("is-launching");
@@ -945,9 +1200,8 @@
     } else {
       const suffix = useSniffed ? ` (${detectedStream.kind})` : "";
       setButtonNodes(btn, "mpv-dot", `▶ mpv${suffix}`);
-      btn.title = useSniffed
-        ? `Open detected ${detectedStream.kind} stream in mpv (Alt+M)\n${detectedStream.url}`
-        : "Open current video/stream in mpv (Alt+M)";
+      btn.removeAttribute("title");
+      btn.setAttribute("aria-label", useSniffed ? "Play detected " + detectedStream.kind + " in mpv" : "Play in mpv");
     }
   }
 
@@ -1005,13 +1259,14 @@
         btn.id = "mpv-forwarder-btn";
         onPillHover(btn, () => location.href);
         btn.type = "button";
-        btn.addEventListener("click", () => {
-          if (btnState === "detecting") {
-            showToast("Click Play inside the video player first so the new stream URL loads");
-            return;
-          }
-          sendCurrentPlayer();
-        });
+        bindPlayback(btn, () => (!isNativeExtractorHost(location.hostname) && detectedStream) || location.href,
+          (target, options) => {
+            if (btnState === "detecting") {
+              showToast("Click Play inside the video player first so the new stream URL loads");
+              return;
+            }
+            sendToMpv(target, { ...options, handoff: options.action !== "append" });
+          });
         document.body.appendChild(btn);
       }
       btn.style.display = "inline-flex";
@@ -1024,6 +1279,43 @@
 
   if (typeof GM_addStyle === "function") {
     GM_addStyle(`
+      #mpv-guide {
+        position: fixed; z-index: 2147483647; pointer-events: none; user-select: none;
+        box-sizing: border-box; max-width: calc(100vw - 16px); padding: 7px;
+        background: #161922; border: 1px solid #3e4657; border-radius: 13px;
+        box-shadow: 0 6px 24px #0006; color: #f2f5fb; font: 500 13px/1.35 system-ui;
+        text-align: left; direction: ltr;
+      }
+      #mpv-guide:not(.dragging) { display: grid; grid-template-columns: auto auto auto; }
+      #mpv-guide > div {
+        display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
+        min-height: 29px; padding: 0 9px; border-radius: 7px;
+      }
+      #mpv-guide > div:first-child {
+        font-size: 10px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #a6afc1;
+      }
+      #mpv-guide span:nth-child(2) { margin-left: 22px; }
+      #mpv-guide span:nth-child(3) { margin-left: 17px; text-align: center; }
+      #mpv-guide [data-action] span:nth-child(2) { color: #bfcbdf; font-size: 12px; }
+      #mpv-guide [data-action] span:nth-child(3) { color: #85e8cf; font-size: 17px; font-weight: 600; }
+      #mpv-guide .active { background: #2c3946; }
+      #mpv-guide.dragging { padding: 8px 13px; color: #85e8cf; white-space: pre; }
+      #mpv-options, #mpv-selection {
+        position: fixed; z-index: 2147483647; display: flex; gap: 3px;
+        padding: 7px; background: #171920; color: #f7f8ff; border: 1px solid #41444e;
+        border-radius: 14px; box-shadow: 0 10px 35px #0007; font: 14px/1.35 system-ui;
+      }
+      #mpv-options { flex-direction: column; width: min(314px, calc(100vw - 36px)); max-height: 90vh; overflow: auto; }
+      #mpv-selection { bottom: 22px; left: 50%; transform: translateX(-50%); align-items: center; width: max-content; max-width: 92vw; flex-wrap: wrap; }
+      #mpv-selection strong { color: #a9cafe; padding: 8px 11px; font-size: 13px; }
+      #mpv-options button, #mpv-selection button {
+        display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+        padding: 8px 11px; color: inherit; font: inherit; background: transparent; border: none; border-radius: 8px;
+      }
+      #mpv-options small { color: #bbccdf; font-size: 12px; }
+      #mpv-options button:is(:hover,:focus-visible), #mpv-selection button:is(:hover,:focus-visible) { background: #343c51; }
+      #mpv-selection button:first-of-type { background: #a9cafe; color: #14171f; }
+
       #mpv-forwarder-btn {
         position: fixed;
         z-index: 2147483646;
