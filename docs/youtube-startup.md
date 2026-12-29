@@ -6,8 +6,8 @@ The fastest path is to finish extraction while the watch page is open. After 10 
 
 1. Keep the portable mpv directory, including yt-dlp.exe and deno.exe. The bridge recognizes the existing unpacked build at `yt-dlp-fast/<size>-<mtime>/yt-dlp.exe` under that directory. Size is the packed file's byte length and mtime is its Unix modification time in milliseconds. Use only trusted local binaries. The name is a version match, not an integrity check. When absent, the packed executable works too.
 2. From the repository root run `rustc -O mpv-handler/youtube_cache.rs -o mpv-handler/youtube-cache.exe` with Rust for Windows. This helper uses only the standard library. It is built locally and ignored by Git. Without it or the retry script, mpv runs yt-dlp directly.
-3. Restart the bridge with `mpv-handler/restart-bridge.bat` (which stops only `mpv-bridge.ts` and starts it again via `mpv-handler/start-bridge.vbs`). Check [health](http://127.0.0.1:47832/health) for `youtube.cache`, `youtube.unpacked` and `youtube.prefetch`.
-4. Open [the local userscript](http://127.0.0.1:47832/mpv-forwarder.user.js) in the browser with Tampermonkey or Violentmonkey. Update to 2.7.0 and refresh existing YouTube tabs. The link serves the repository copy. Version 2.6.0 benefits from click-time extraction and repeat caching only.
+3. Run `.\mpv-handler\restart-bridge.bat` from the checkout. It uses the PowerShell launcher to restart this installation on the selected port and verify HTTP health. See the [upgrade guide](../README.md#update-stop-or-roll-back) for older VBS installations.
+4. Check [health](http://127.0.0.1:47832/health) for version **2.8.1**, `youtube.cache`, `youtube.unpacked` and `youtube.prefetch`. If caching is off, [check the reason](../README.md#troubleshooting). Install [the local userscript](http://127.0.0.1:47832/mpv-forwarder.user.js) with Tampermonkey or Violentmonkey and refresh existing YouTube tabs.
 
 Settings are environment variables read by the bridge. Restart it after any change or after editing mpv's extraction options.
 
@@ -63,7 +63,7 @@ A real three-item Python tutorial playlist confirmed SPA navigation, hover signa
 From this repository directly inside the portable directory, use Node with Playwright and installed Edge, Python with psutil, and the bundled Deno. Set PLAYWRIGHT_PATH if Playwright is outside Node's normal module lookup. The harness uses ports 49732 and 49739. Each benchmark opens short muted mpv windows. The diagnostic script assumes the tested Firefox cookie override and keeps traffic details out of its output.
 
 ```powershell
-..\deno.exe test mpv-handler
+..\deno.exe task test
 node tools/latency/run.cjs 3
 python tools/latency/profile.py
 ..\deno.exe run -A tools/latency/recovery.js

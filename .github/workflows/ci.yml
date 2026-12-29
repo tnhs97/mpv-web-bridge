@@ -50,3 +50,12 @@ jobs:
               exit 1
             }
           }
+
+      - name: Windows launcher and junction smoke test
+        shell: powershell
+        run: ./tools/test-launcher.ps1
+
+      - name: Player and thumbnail handoff in Edge
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.66.1
+          node --test tools/handoff.test.cjs

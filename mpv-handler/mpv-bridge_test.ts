@@ -153,7 +153,12 @@ Deno.test("/health and /play validation behave as expected", async () => {
 
   const health = await handler(new Request(`${BASE}/health`));
   assertEq(health.status, 200);
-  assertEq((await health.json()).ok, true);
+  const status = await health.json();
+  assertEq(status.ok, true);
+  assertEq(status.pid, Deno.pid);
+  const script = await handler(new Request(BASE + "/mpv-forwarder.user.js"));
+  assertEq(script.status, 200);
+  assertEq((await script.text()).match(/@version\s+(\S+)/)?.[1], status.version);
 
   const noHeader = await handler(
     new Request(`${BASE}/play`, {

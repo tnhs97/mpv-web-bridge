@@ -2,6 +2,7 @@
 *.dll
 mpv-handler/youtube-cache.pdb
 *.log
+mpv-handler/bridge.log.1
 *.tmp
 .DS_Store
 Thumbs.db

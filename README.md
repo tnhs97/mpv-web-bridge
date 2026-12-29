@@ -1,10 +1,34 @@
 # mpv-web-bridge
 
+[![Windows CI](https://github.com/tnhs97/mpv-web-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/tnhs97/mpv-web-bridge/actions/workflows/ci.yml) · [v2.8.1 changes](CHANGELOG.md) · [MIT](LICENSE)
+
 Play browser video in **mpv on Windows**. Click **▶ mpv** to pause YouTube or a Twitch VOD and continue at the same position. Use a thumbnail button to open another video without interrupting playback.
 
 The userscript sends URLs to a local Deno bridge on `127.0.0.1:47832`. The bridge launches portable mpv and can tile YouTube comments or Twitch chat beside it.
 
-[Install](#install) · [Use](#use) · [YouTube startup](#youtube-startup) · [Configuration](#configuration) · [Architecture](#how-it-works) · [Troubleshooting](#troubleshooting) · [Development](#development)
+[Quick start](#quick-start) · [Install](#install) · [Use](#use) · [YouTube startup](#youtube-startup) · [Configuration](#configuration) · [Architecture](#how-it-works) · [Troubleshooting](#troubleshooting) · [Development](#development)
+
+## Quick start
+
+For a fresh setup, put `mpv.exe`, `deno.exe` (Deno 2) and `yt-dlp.exe` in a writable folder. Open PowerShell there. If you already have `portable_config`, follow the [merge instructions](#1-place-the-repository-beside-mpv). For an existing bridge, see [Update, stop or roll back](#update-stop-or-roll-back).
+
+```powershell
+git clone https://github.com/tnhs97/mpv-web-bridge.git
+New-Item -ItemType Junction -Path .\portable_config -Target (Resolve-Path .\mpv-web-bridge\portable_config).Path
+Set-Location .\mpv-web-bridge
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\mpv-handler\start-bridge.ps1
+```
+
+With Tampermonkey or Violentmonkey enabled, [install the userscript](http://127.0.0.1:47832/mpv-forwarder.user.js). Reload a YouTube video and click **▶ mpv**. For sign-in startup, run `.\mpv-handler\install-autostart.bat` from the checkout.
+
+| Feature | YouTube | Twitch | Kick | Other enabled sites |
+| --- | --- | --- | --- | --- |
+| Player button | Watch, Shorts, live | Channels, VODs, clips | Channels and videos | [Supported pages or detected streams](#use) |
+| Thumbnail button | Yes | Yes | Yes | — |
+| Resume position | Recorded video | VODs and clips | When readable | When readable |
+| Streamlink live | — | Yes | Yes | — |
+| Companion window | Comments and translation | Live chat | — | — |
+| Extraction prefetch | Watch pages | — | — | — |
 
 ## Install
 
@@ -12,14 +36,14 @@ The userscript sends URLs to a local Deno bridge on `127.0.0.1:47832`. The bridg
 
 - **Portable mpv** with `mpv.exe`, `deno.exe` and `yt-dlp.exe` in one writable directory. Keep `ffmpeg.exe` there for yt-dlp operations that require it. Executables are supplied separately.
 - **Tampermonkey or Violentmonkey** in your browser.
-- **Windows Script Host** for background startup and **Windows PowerShell** for window placement and the seek fallback.
+- **Windows PowerShell** for startup, window placement and seeking. Only the legacy VBS launcher requires Windows Script Host.
 
 <details>
 <summary>Optional components for faster startup, comments, chat and live streams</summary>
 
 | Component | Enables |
 | --- | --- |
-| Rust for Windows (`rustc` and a linker) | Build the YouTube cache adapter once. Playback works without it. |
+| Rust for Windows (`rustc` and a linker) | Build the optional YouTube cache adapter or native window tiler. |
 | Microsoft Edge | YouTube comments in a separate app window, even if you browse in Firefox |
 | BlinkTranslate CLI and a configured translation provider | On-demand English translation of comments and replies |
 | Streamlink on `PATH` | Twitch and Kick live channel playback at `best` quality |
@@ -29,15 +53,9 @@ The userscript sends URLs to a local Deno bridge on `127.0.0.1:47832`. The bridg
 
 ### 1. Place the repository beside mpv
 
-Open PowerShell in the folder containing `mpv.exe`. Use Git to clone the project, or extract a checkout into `mpv-web-bridge` and skip the clone command.
+Follow the [quick start](#quick-start) through `Set-Location`, or extract the checkout into `mpv-web-bridge` beside `mpv.exe`.
 
-**Already have `portable_config`?** Back it up, merge the supplied settings and Lua scripts, and skip the junction command.
-
-```powershell
-git clone https://github.com/tnhs97/mpv-web-bridge.git
-New-Item -ItemType Junction -Path .\portable_config -Target (Resolve-Path .\mpv-web-bridge\portable_config).Path
-Set-Location .\mpv-web-bridge
-```
+**Already have `portable_config`?** Back it up, skip the junction command and merge the supplied configuration and Lua scripts. Repeat the merge when those files change.
 
 Only `portable_config` needs a junction. The launcher and bridge find executables one or two levels above `mpv-handler`.
 
@@ -61,11 +79,14 @@ Run the remaining commands from the repository root unless otherwise stated. For
 rustc -O mpv-handler/youtube_cache.rs -o mpv-handler/youtube-cache.exe
 ```
 
-Choose **one** startup method.
+For native window placement, run `..\deno.exe task build-tiler` in the recommended layout. The bridge uses `mpv-handler\tile-windows.exe` when present and PowerShell when absent.
+
+Choose a startup method.
 
 | Method | Command | Behavior |
 | --- | --- | --- |
-| Start once | `wscript.exe //nologo .\mpv-handler\start-bridge.vbs` | Runs the bridge in the background |
+| Start once | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\mpv-handler\start-bridge.ps1` | Starts a hidden bridge or verifies the existing instance |
+| Legacy startup | `wscript.exe //nologo .\mpv-handler\start-bridge.vbs` | Starts in the background without checking health |
 | Start at sign-in | `.\mpv-handler\install-autostart.bat` | Starts it now and adds `MpvLocalBridge` to the current user's Windows Run key |
 
 Check the [health endpoint](http://127.0.0.1:47832/health) before installing the userscript.
@@ -74,12 +95,12 @@ Check the [health endpoint](http://127.0.0.1:47832/health) before installing the
 Invoke-RestMethod http://127.0.0.1:47832/health | ConvertTo-Json
 ```
 
-Look for `"ok": true`, `"exists": true` and the expected path to `mpv.exe`. The `youtube` object reports cache availability, prefetch mode and whether a matching unpacked extractor was found. The packed extractor can also use the cache.
+Look for `"version": "2.8.1"`, the process ID (`pid`), `"ok": true`, `"exists": true` and the expected path to `mpv.exe`. The `youtube` object reports cache availability, prefetch mode and whether a matching unpacked extractor was found. The packed extractor can also use the cache.
 
 ### 3. Install the userscript
 
 1. Open [the local userscript](http://127.0.0.1:47832/mpv-forwarder.user.js) with the extension enabled. If it returns 404, import [the script](userscript/mpv-forwarder.user.js) from disk.
-2. Confirm the install or update and allow requests to `127.0.0.1` if prompted. Verify **2.8.0** in the extension dashboard. The local link serves your checkout, while automatic updates follow GitHub `main`.
+2. Confirm the install or update and allow requests to `127.0.0.1` if prompted. Verify **2.8.1** in the extension dashboard. The local link serves your checkout, while automatic updates follow GitHub `main`.
 3. Reload YouTube, play a video and click **▶ mpv**. The browser should pause and mpv should resume near the same frame.
 
 ## Use
@@ -101,10 +122,10 @@ On Windows, the bridge requests keyboard focus once when the new mpv window appe
 
 ### Comments and chat
 
-- **YouTube** opens a dark Edge panel when Edge is detected. Sort by **Top** or **Newest**, load more comments, expand replies and click timestamps to seek the paired player. The panel shows likes, highlights creator names and displays pin and heart badges when available. It uses InnerTube with a yt-dlp fallback for the initial page. Sorting and replies depend on YouTube's response. Live chat is unavailable here.
+- **YouTube** opens a dark Edge panel when Edge is detected. Sort by **Top** or **Newest**, load more comments, expand replies, select **Load more replies** when available and click timestamps to seek the paired player. The panel shows likes, highlights creator names and displays pin and heart badges when available. It uses InnerTube with a yt-dlp fallback for the initial page. Sorting and replies depend on YouTube's response. Live chat is unavailable here.
 - **Translate to English** appears for comments and replies detected as non-English when the BlinkTranslate CLI is available. Detection runs locally using script checks and ELD, downloaded by Deno on first use. Only a click sends the selected text through BlinkTranslate and its configured provider. **Show original** and **Show English** reuse the result. Short or mixed-language text can be misclassified.
 - **Twitch live** opens the channel in Chatterino when detected. The bridge looks for `chatterino.exe` in the `chatterino` folder beside mpv, `Chatterino` or `Chatterino7` under `C:\Program Files`, then `%LOCALAPPDATA%\Programs\Chatterino`.
-- **Window placement** uses the foreground monitor's work area. The helper places mpv on the left and the companion on the right, targeting 22% of the width within 340–460 pixels. It waits up to 10 seconds for both windows. Once paired, closing mpv requests that the companion close too. The mpv fronting script clears always-on-top after 0.5 seconds.
+- **Window placement** uses the foreground monitor's work area. The helper places mpv on the left and the companion on the right, targeting 22% of the width within 340–460 pixels. It waits up to 10 seconds for both windows, or 15 seconds when locating a Streamlink player. Once paired, closing mpv requests that the companion close too. The mpv fronting script clears always-on-top after 0.5 seconds.
 
 ## YouTube startup
 
@@ -116,22 +137,11 @@ On Windows, the bridge requests keyboard focus once when the new mpv window appe
 
 The bridge holds up to **four full yt-dlp results** in memory for **90 seconds**, expiring them 60 seconds before a known signed URL expiry if sooner. The adapter checks mpv's arguments before passing the result to mpv's own hook, preserving audio, video, subtitles, chapters and headers.
 
-Only one background extraction runs at a time, with at least five seconds between starts. The bridge may drop hints while busy. It suppresses duplicate YouTube launches for 12 seconds or until the player exits. Failed extraction falls back to stock yt-dlp. If cached media fails during opening, mpv retries once in the same window.
+Only one background extraction runs at a time, with at least five seconds between starts. The bridge may drop hints while busy. Duplicate launches are suppressed for up to 12 seconds per YouTube video ID or six seconds per other URL. The guard ends early when the launched process exits. Failed extraction falls back to stock yt-dlp. If cached media fails during opening, mpv retries once in the same window.
 
 ### Measured click-to-playback time
 
-**Median / worst** in seconds across three trials per scenario, 36 launches total. Tests used two public videos in isolated Edge with a test transport for the userscript and GPU rendering in mpv. The timing required a video flip and a playback-start notification. The comments window and tiler were excluded.
-
-| Scenario | Original (s) | Optimized (s) |
-| --- | ---: | ---: |
-| Cold bridge, empty cache | 7.34 / 8.36 | 6.35 / 7.23 |
-| Warm bridge, different video | 7.00 / 7.23 | 6.26 / 6.30 |
-| Click as soon as the button appears | 7.26 / 7.38 | 6.45 / 6.72 |
-| Click after 3 seconds | 6.88 / 6.91 | 3.93 / 3.96 |
-| Click after 10 seconds | 6.49 / 7.51 | 0.96 / 1.04 |
-| Reopen the same video | 6.77 / 7.14 | 0.92 / 0.95 |
-
-Prefetch moves extraction before the click. Cold launches still pay for YouTube requests and JavaScript challenges. An unused prefetch cost about five HTTP requests in separate diagnostics. On repeat launches, median CPU time fell from 5.66 to 1.00 processor seconds and peak working set from 571 to 269 MiB.
+In the [original 36-launch benchmark](docs/youtube-startup.md#before-and-after), median cold startup fell from **7.34 s to 6.35 s**. After ten seconds on a watch page, it fell from **6.49 s to 0.96 s**. The tests used two public videos and excluded the comments panel and tiler. An unused prefetch cost about five HTTP requests in separate diagnostics.
 
 See the [benchmark method, resource measurements and recovery tests](docs/youtube-startup.md) and [individual trials](docs/youtube-startup.csv). Live, age-restricted and private results are excluded from reuse. Real restricted accounts and scheduled premieres were not part of the playback trials.
 
@@ -158,14 +168,15 @@ Set environment variables before starting the bridge. Defaults apply when unset.
 | --- | --- | --- |
 | `MPV_YT_PREFETCH` | `watch` when caching is available | `hover` prefetches only on button hover. `0` extracts only on click and still allows reuse. |
 | `MPV_YT_CACHE` | Enabled when prerequisites are present | `0` disables speculation, the cache adapter and the unpacked extractor override. |
-| `BLINK_TRANSLATE_EXE` | `%USERPROFILE%\Documents\softs\BlinkTranslate\blink-translate.exe` | Full path to the CLI executable. The bridge passes UTF-8 input through stdin and requests English. |
-| `MPV_BRIDGE_PORT` | `47832` | A custom port requires editing both userscript URLs and reinstalling the script. |
+| `BLINK_TRANSLATE_EXE` | Automatic | The bridge checks this override, `PATH`, `BlinkTranslate\blink-translate.exe` beside mpv, then `%USERPROFILE%\Documents\softs\BlinkTranslate\blink-translate.exe`. The first existing file wins. |
+| `MPV_BRIDGE_DEBUG_LOG` | Off | `1` logs full URLs, which may contain signed tokens. |
+| `MPV_BRIDGE_PORT` | `47832` | Stop the old instance first. Set a port from 1 to 65535, edit `BRIDGE_ORIGIN` in the userscript and reinstall it. Use the new port for local links and recheck the edit after updates. |
 
 For hover only, [stop the current bridge](#update-stop-or-roll-back) and run both commands in the same PowerShell session. Set user-level variables for sign-in startup.
 
 ```powershell
 $env:MPV_YT_PREFETCH = 'hover'
-wscript.exe //nologo .\mpv-handler\start-bridge.vbs
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\mpv-handler\start-bridge.ps1
 ```
 
 An existing unpacked yt-dlp installation is recognized at `yt-dlp-fast\<size>-<mtime>\yt-dlp.exe` under the portable directory. The key uses the packed executable's byte length and last modification time in Unix milliseconds. Use trusted binaries. The bridge falls back to the packed executable if there is no match.
@@ -192,7 +203,7 @@ flowchart TD
     B -->|"Twitch live"| T["Chatterino"]
 ```
 
-- **Live routing.** The bridge checks for Streamlink on `PATH` and adds `--twitch-low-latency` for Twitch. Without Streamlink it launches mpv directly. A separate [Lua hook](portable_config/scripts/streamlink-hook.lua) handles Twitch channel URLs opened directly in mpv. VODs and clips stay on the normal extraction path.
+- **Live routing.** The bridge checks for Streamlink on `PATH` and adds `--twitch-low-latency` for Twitch. Without Streamlink it launches mpv directly. A separate [Lua hook](portable_config/scripts/streamlink-hook.lua) handles Twitch and Kick channel URLs opened directly in mpv. VODs and clips stay on the normal extraction path.
 - **Stream detection.** On enabled non-native sites the script inspects resource entries, video and source elements, and fetch/XHR responses. It recognizes HLS, DASH, MP4, WebM and some extensionless manifests. It prefers master playlists and filters likely audio-only HLS tracks, previews and beacons. Detection is heuristic. Blob-only players, DRM and changing site markup can prevent playback.
 - **Proxying.** For captured streams the bridge can forward the referring page, origin, user agent and language headers. If its probe detects junk before MPEG-TS packets, it rewrites HLS playlists and strips the prefix while streaming segments. Cached playlists can become stale on live feeds. The bridge prunes sessions older than six hours when creating new ones. Restarting the bridge clears proxy sessions and interrupts dependent streams.
 
@@ -220,24 +231,49 @@ The userscript matches HTTP(S) pages so it can offer per-site controls. Embedded
 
 | Symptom | What to check |
 | --- | --- |
-| Bridge offline or wrong version | Check `/health` and `mpv-handler\bridge.log`. Updating files does not reload a running Deno process. The userscript waits ten seconds for a launch response. |
+| Bridge offline or wrong version | Check `/health` and `mpv-handler\bridge.log`. Compare `version` with the extension dashboard. A missing version indicates an older bridge. Restart after updating files. The userscript waits ten seconds for a launch response. |
 | No button | Confirm the userscript is enabled, reload the tab and check the page types above. On an embedded site, enable the domain and start playback. Try the extension menu. |
 | Starts at zero | Update both components and reload the page. Use the player button. Check the latest launch in the log for `--start=`. A thumbnail or hovered link has no current-player position. |
-| No prefetch gain | Check `youtube.cache` and `youtube.prefetch` in health, the installed script version, the adapter build and raw options. A cold click, explicit timestamp link or non-watch URL may need fresh extraction. |
+| No prefetch gain | Check `youtube.cache`, `youtube.reason` and `youtube.prefetch` in health, the installed script version, the adapter build and raw options. A cold click, explicit timestamp link or non-watch URL may need fresh extraction. |
 | No comments, chat or translation | Check Edge or Chatterino discovery, whether the video has comments, and the CLI path and provider. Test BlinkTranslate separately. Multiple open players can complicate window matching. |
 | Video fails after changing servers | Play the new embed before forwarding. Expired URLs, unsupported manifests and browser-only authentication can require a fresh capture. |
 
+When `youtube.cache` is false, use `youtube.reason` to identify the cause.
+
+| Reason | Action |
+| --- | --- |
+| `disabled-by-env` | Remove `MPV_YT_CACHE=0` to enable caching. |
+| `yt-dlp-missing` | Place `yt-dlp.exe` beside mpv. |
+| `adapter-missing` | [Build the optional Rust adapter](#2-start-the-bridge). |
+| `retry-script-missing` | Restore `mpv-handler\youtube-retry.lua`. |
+| `unsupported-ytdl-raw-options` | Review [mpv overrides](#mpv) or keep direct extraction. |
+
 ### Update, stop or roll back
 
-After updating the checkout, rebuild the adapter if its source changed, run `.\mpv-handler\restart-bridge.bat` (which stops only the `mpv-bridge.ts` Deno process), update the userscript and reload the relevant tabs.
+Run these commands from the checkout. Set `MPV_BRIDGE_PORT` to the running port first if you changed it. Stopping the bridge interrupts proxied streams and disconnects existing comments panels.
 
-Run `.\mpv-handler\uninstall-autostart.bat` to remove the sign-in entry. It leaves the current process running. To return to direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. See the [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
+| Task | Command |
+| --- | --- |
+| Stop this instance | `.\mpv-handler\stop-bridge.bat` |
+| Restart and verify HTTP health | `.\mpv-handler\restart-bridge.bat` |
+| Remove sign-in startup and leave the current instance running | `.\mpv-handler\uninstall-autostart.bat` |
+
+The launcher checks the loopback listener, Deno command line and handler directory before stopping a process. If it refuses a different checkout or a manually launched command, stop that instance from its original checkout or console.
+
+**Upgrading from 2.8.0 or earlier**
+
+1. Update the checkout or copy the updated folders. Rebuild any optional Rust helpers whose source changed.
+2. Run `.\mpv-handler\restart-bridge.bat`. Check [health](http://127.0.0.1:47832/health) for version **2.8.1**. Existing `mpv-handler` junctions can stay in place. The bridge now looks for the userscript beside the junction target.
+3. If your sign-in entry still uses VBS, run `.\mpv-handler\install-autostart.bat` once from the checkout to replace it with the PowerShell launcher.
+4. [Update the userscript](#3-install-the-userscript) and reload open tabs. For a 404, check that the checkout includes `userscript\mpv-forwarder.user.js` and that you restarted the intended installation.
+
+For direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. See [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
 
 ## Development
 
 [Userscript](userscript/mpv-forwarder.user.js) · [HTTP bridge](mpv-handler/mpv-bridge.ts) · [HLS proxy](mpv-handler/hls-proxy.ts) · [YouTube cache](mpv-handler/youtube-cache.ts) · [Adapter](mpv-handler/youtube_cache.rs) · [Retry hook](mpv-handler/youtube-retry.lua) · [Comments](mpv-handler/yt-comments.ts) · [Translation](mpv-handler/comment-translation.ts) · [Window placement (Rust)](mpv-handler/tile_windows.rs) · [Window placement (PowerShell fallback)](mpv-handler/tile-windows.ps1)
 
-From the repository root in the recommended layout, run the checks below. The first language-detection test may download ELD. Node is only needed for the JavaScript syntax check, offline replay tests and browser benchmark.
+From the repository root in the recommended layout, run the checks below. The first language-detection test may download ELD. Node is needed for JavaScript checks, replay tests and browser tools.
 
 ```powershell
 ..\deno.exe task check
@@ -246,6 +282,8 @@ From the repository root in the recommended layout, run the checks below. The fi
 node --check userscript/mpv-forwarder.user.js
 node --test .agents/skills/fix-stream/scripts/replay.test.mjs
 ```
+
+[Windows CI](.github/workflows/ci.yml) also checks Rust warnings, PowerShell syntax and the launcher. Run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\test-launcher.ps1` to test junction startup, isolation, restart and stop on a temporary port. With Edge and Playwright available, run `node --test tools/handoff.test.cjs` to click player and thumbnail buttons on simulated YouTube and Twitch pages. Set `PLAYWRIGHT_PATH` to the Playwright package directory if needed.
 
 [Reproduce the benchmarks and recovery tests](docs/youtube-startup.md#reproduce) with Edge, Playwright, Node, Python and psutil. These tests contact YouTube and open short muted mpv windows.
 

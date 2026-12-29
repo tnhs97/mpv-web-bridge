@@ -12,6 +12,7 @@ import { YoutubeCache } from "./youtube-cache.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
 const HOST = "127.0.0.1";
+const BRIDGE_VERSION = "2.8.1";
 const DEFAULT_PORT = 47832;
 
 export function resolvePort(raw: string | undefined = Deno.env.get("MPV_BRIDGE_PORT")): number {
@@ -37,6 +38,14 @@ function fileExists(p: string): boolean {
   } catch {
     return false;
   }
+}
+
+// Deno retains the launch path when mpv-handler is a Windows junction.
+// Keep that path for portable binaries, but serve the checkout's own script.
+export function resolveUserscript(dir = scriptDir) {
+  const sibling = (root: string) => root.replace(/\\[^\\]+$/, "") + "\\userscript\\mpv-forwarder.user.js";
+  const checkout = sibling(Deno.realPathSync(dir));
+  return fileExists(checkout) ? checkout : sibling(dir);
 }
 
 function resolveMpv(): { mpvExe: string; mpvDir: string } {
@@ -347,12 +356,12 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
     const { pathname } = reqUrl;
 
     if (req.method === "GET" && pathname === "/health") {
-      return jsonResponse({ ok: true, mpv: mpvExe, exists: fileExists(mpvExe), youtube: youtube.status() });
+      return jsonResponse({ ok: true, version: BRIDGE_VERSION, pid: Deno.pid, mpv: mpvExe, exists: fileExists(mpvExe), youtube: youtube.status() });
     }
 
     // Allow upgrading the userscript locally, including before a GitHub release.
     if (req.method === "GET" && pathname === "/mpv-forwarder.user.js") {
-      const path = parentDir + "\\userscript\\mpv-forwarder.user.js";
+      const path = resolveUserscript();
       if (!fileExists(path)) return new Response("Userscript missing", { status: 404 });
       return new Response(await Deno.readTextFile(path), {
         headers: {
