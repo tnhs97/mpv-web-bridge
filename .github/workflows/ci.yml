@@ -42,7 +42,7 @@ jobs:
       - name: PowerShell scripts syntax check
         shell: pwsh
         run: |
-          foreach ($f in @('mpv-handler\tile-windows.ps1', 'mpv-handler\start-bridge.ps1')) {
+          foreach ($f in @('mpv-handler\tile-windows.ps1', 'mpv-handler\start-bridge.ps1', 'mpv-handler\queue-pipe.ps1')) {
             $errors = $null; $tokens = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) {

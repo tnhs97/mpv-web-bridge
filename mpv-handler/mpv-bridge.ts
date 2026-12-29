@@ -8,11 +8,12 @@ import {
   seekMpvViaPipe,
 } from "./yt-comments.ts";
 import { blinkExecutable, isNonEnglish, translateComment } from "./comment-translation.ts";
+import { PlaybackQueues, queueUrls } from "./playback.ts";
 import { YoutubeCache } from "./youtube-cache.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
 const HOST = "127.0.0.1";
-const BRIDGE_VERSION = "2.8.1";
+const BRIDGE_VERSION = "2.9.2";
 const DEFAULT_PORT = 47832;
 
 export function resolvePort(raw: string | undefined = Deno.env.get("MPV_BRIDGE_PORT")): number {
@@ -332,6 +333,7 @@ export interface BridgeOptions {
   mpvDir?: string;
   logLine?: (msg: string) => void;
   activeYtIpcIds?: Set<string>;
+  reconnect?: string;
   hlsProxy?: HlsProxy;
   seekMpv?: typeof seekMpvViaPipe;
   fetchComments?: typeof fetchYouTubeComments;
@@ -346,8 +348,25 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
   const logLine = options.logLine ?? defaultLogLine;
   const youtube = new YoutubeCache(mpvDir, scriptDir, port);
   const hlsProxy = options.hlsProxy ?? new HlsProxy(localBase, logLine);
+  const queues = new PlaybackQueues();
+  const queued = new Set<string>();
   const launching = new Map<string, symbol>();
   const activeYtIpcIds = options.activeYtIpcIds ?? new Set<string>();
+  function forgetPlayer(id: string) {
+    activeYtIpcIds.delete(id);
+    queues.remove(id);
+    queued.delete(id);
+  }
+  // Only the launcher supplies this list. Verify each pipe's owner before reuse.
+  const reconnect = Promise.all((options.reconnect || "").split(",").map(async pair => {
+    const match = /^(yt_[a-f0-9]{8}):(\d+)$/.exec(pair);
+    if (!match) return;
+    const id = match[1];
+    activeYtIpcIds.add(id);
+    queued.add(id);
+    await queues.restore(id, Number(match[2]), () => forgetPlayer(id));
+    if (activeYtIpcIds.has(id)) logLine("Reconnected YouTube queue after restart");
+  }));
   const seekMpv = options.seekMpv ?? seekMpvViaPipe;
   const fetchComments = options.fetchComments ?? fetchYouTubeComments;
 
@@ -449,6 +468,15 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       }
     }
 
+    if (req.method === "GET" && pathname === "/yt/current") {
+      const id = reqUrl.searchParams.get("ipc") || "";
+      if (reqUrl.origin !== localBase || req.headers.get("sec-fetch-site") !== "same-origin" || !activeYtIpcIds.has(id)) {
+        return jsonResponse({ ok: false }, 404);
+      }
+      const videoId = queued.has(id) ? await queues.currentVideo(id).catch(() => null) : null;
+      return jsonResponse({ videoId });
+    }
+
     if (req.method === "POST" && pathname === "/yt/seek") {
       if (req.headers.get("origin") !== localBase || reqUrl.origin !== localBase) {
         return jsonResponse({ ok: false }, 403);
@@ -484,18 +512,29 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         return jsonResponse({ ok: false, error: "Forbidden" }, 403);
       }
 
-      let payload: { url?: string; referer?: string; ua?: string; startSeconds?: number };
+      let payload: { action?: string; quality?: string; items?: string[]; url?: string; referer?: string; ua?: string; startSeconds?: number };
       try {
         payload = await req.json();
       } catch {
         return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
       }
 
+      if (!payload || typeof payload !== "object") return jsonResponse({ ok: false, error: "Invalid request" }, 400);
       const url = typeof payload.url === "string" ? payload.url.trim() : "";
       if (!/^https?:\/\//i.test(url)) {
         return jsonResponse({ ok: false, error: "Invalid URL" }, 400);
       }
-      const { startSeconds } = payload;
+      const { startSeconds, action = "play", quality = "default" } = payload;
+      const audioOnly = quality === "audio";
+      if ((!audioOnly && quality !== "default" && quality !== "best") || !["play", "new", "append"].includes(action)) {
+        return jsonResponse({ ok: false, error: "Invalid playback option" }, 400);
+      }
+      const batch = payload.items !== undefined || action === "append";
+      const items = batch && (payload.items === undefined || Array.isArray(payload.items))
+        ? queueUrls([url, ...(payload.items ?? [])]) : null;
+      if (batch && (!items || quality !== "default" || startSeconds !== undefined)) {
+        return jsonResponse({ ok: false, error: "Queue accepts up to 50 YouTube videos" }, 400);
+      }
       if (
         startSeconds !== undefined &&
         (!Number.isFinite(startSeconds) || startSeconds < 0 || startSeconds > Number.MAX_SAFE_INTEGER)
@@ -518,16 +557,32 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const isTwitchLive = twitchChannel !== null;
         const isKickLive = !isTwitchLive && isKickLiveUrl(url);
         const ytVideoId = !isTwitchLive && !isKickLive ? extractYouTubeVideoId(url) : null;
-        launchKey = ytVideoId ? `yt:${ytVideoId}` : `url:${url}`;
+        if (action === "append" && items) {
+          await reconnect;
+          const pending = queues.append(items);
+          if (pending) {
+            queued.add(pending.id);
+            try {
+              const count = await pending.done;
+              logLine(`Queue append confirmed: added ${items.length}, playlist count ${count}`);
+              return jsonResponse({ ok: true, appended: items.length, count });
+            } catch (err) {
+              logLine(`Queue append failed: ${err instanceof Error ? err.message : "IPC error"}`);
+              return jsonResponse({ ok: false, error: "Could not confirm append. Check the mpv playlist before retrying." }, 409);
+            }
+          }
+        }
+        launchKey = action === "new" || batch ? crypto.randomUUID()
+          : JSON.stringify([ytVideoId || url, audioOnly]);
         if (launching.has(launchKey)) return jsonResponse({ ok: true, duplicate: true });
         launching.set(launchKey, launch);
         const launchCooldownMs = ytVideoId ? 12000 : 6000;
         const youtubeArgs: string[] = [];
-        const env = ytVideoId ? youtube.launch(ytVideoId, url, youtubeArgs) : undefined;
+        const env = ytVideoId ? youtube.launch(ytVideoId, items?.[0] ?? url, youtubeArgs, audioOnly ? "bestaudio/best" : undefined) : undefined;
 
         const chatLaunchUtcMs = twitchChannel ? Date.now() : 0;
         const chatPid = twitchChannel ? launchChatterino(mpvDir, twitchChannel, logLine) : null;
-        const ytIpcId = ytVideoId ? `yt_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
+        const ytIpcId = ytVideoId ? `yt_${action === "new" && !batch ? "separate_" : ""}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
         const ytWinPid = ytVideoId && ytIpcId
           ? launchYouTubeCommentsWindow(localBase, ytVideoId, ytIpcId, logLine)
           : null;
@@ -540,7 +595,8 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         if ((isTwitchLive || isKickLive) && hasStreamlink()) {
           const slArgs = ["--player", mpvExe, "--player-args", playerBaseArgs.join(" ")];
           if (isTwitchLive) slArgs.push("--twitch-low-latency");
-          slArgs.push(url, "best");
+          if (audioOnly) slArgs[3] += " --vid=no";
+          slArgs.push(url, audioOnly ? "audio_only,audio,best" : "best");
           logLine(`Launching streamlink for ${url}`);
           const streamlinkLaunchUtcMs = Date.now();
           const child = new Deno.Command("streamlink", {
@@ -570,13 +626,10 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           return jsonResponse({ ok: true, launcher: "streamlink", chat: chatPid !== null });
         }
 
-        const proxiedUrl = await hlsProxy.maybeCreateDisguisedHlsProxy(url, referer, ua);
+        const proxiedUrl = ytVideoId ? null : await hlsProxy.maybeCreateDisguisedHlsProxy(url, referer, ua);
         const targetUrl = proxiedUrl || url;
 
         const args: string[] = [...playerBaseArgs, ...youtubeArgs];
-        if (startSeconds !== undefined && !isTwitchLive && !isKickLive) {
-          args.push(`--start=${startSeconds.toFixed(3)}`, "--no-resume-playback");
-        }
         if (ytIpcId) {
           args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${ytIpcId}`);
         }
@@ -589,7 +642,17 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           }
           if (ua) args.push(`--user-agent=${ua}`);
         }
-        args.push("--", targetUrl);
+        // Keep audio-only and handoff settings local to the first entry.
+        const firstOptions: string[] = [];
+        if (audioOnly) firstOptions.push("--vid=no", "--ytdl-format=bestaudio/best");
+        if (startSeconds !== undefined && !isTwitchLive && !isKickLive) {
+          firstOptions.push(`--start=${startSeconds.toFixed(3)}`, "--no-resume-playback");
+        }
+        if (firstOptions.length) {
+          args.push("--{", ...firstOptions, targetUrl, "--}");
+        } else {
+          args.push("--", ...(items ?? [targetUrl]));
+        }
 
         logLine(`Launching mpv: ${mpvExe} ${args.join(" ")}`);
         const child = new Deno.Command(mpvExe, {
@@ -600,12 +663,16 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           stderr: "null",
         }).spawn();
         const mpvPid = child.pid;
-        if (ytIpcId) activeYtIpcIds.add(ytIpcId);
+        if (ytIpcId) {
+          activeYtIpcIds.add(ytIpcId);
+          if (action !== "new" || batch) queues.add(ytIpcId);
+          if (items && items.length > 1) queued.add(ytIpcId);
+        }
         const timer = setTimeout(unlockLaunch, launchCooldownMs);
         child.status.then(() => {
           clearTimeout(timer);
           unlockLaunch();
-          if (ytIpcId) activeYtIpcIds.delete(ytIpcId);
+          if (ytIpcId) forgetPlayer(ytIpcId);
         });
         child.unref();
         if (chatPid !== null) {
@@ -659,5 +726,7 @@ export function startBridge(options: BridgeOptions = {}) {
 }
 
 if (import.meta.main) {
-  startBridge();
+  const reconnect = Deno.env.get("MPV_BRIDGE_RECONNECT");
+  Deno.env.delete("MPV_BRIDGE_RECONNECT");
+  startBridge({ reconnect });
 }

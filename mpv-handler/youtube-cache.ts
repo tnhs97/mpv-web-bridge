@@ -100,7 +100,7 @@ type Job = {
   until: number;
   timer?: ReturnType<typeof setTimeout>;
 };
-type Ticket = { id: string; url: string; job: Job; used: boolean };
+type Ticket = { key: string; options: string[]; url: string; job: Job; used: boolean };
 
 export class YoutubeCache {
   private jobs = new Map<string, Job>();
@@ -144,11 +144,11 @@ export class YoutubeCache {
     }
   }
 
-  private async extract(id: string): Promise<Result | null> {
+  private async extract(id: string, options: string[]): Promise<Result | null> {
     this.busy++;
     try {
       const out = await new Deno.Command(this.extractor, {
-        args: [...this.options!, "https://www.youtube.com/watch?v=" + id],
+        args: [...options, "https://www.youtube.com/watch?v=" + id],
         cwd: this.dir,
         stdin: "null",
         stdout: "piped",
@@ -178,23 +178,24 @@ export class YoutubeCache {
     }
   }
 
-  private job(id: string, play: boolean) {
-    const previous = this.jobs.get(id);
+  private job(id: string, play: boolean, options = this.options!) {
+    const key = JSON.stringify([id, options]);
+    const previous = this.jobs.get(key);
     if (previous && previous.until > now()) return previous;
     if (!play && (this.busy || now() < this.nextSpeculation)) return;
     if (!play) this.nextSpeculation = now() + 5000;
-    const job: Job = { promise: this.extract(id), until: now() + 23000 };
-    this.jobs.set(id, job);
+    const job: Job = { promise: this.extract(id, options), until: now() + 23000 };
+    this.jobs.set(key, job);
     job.promise.then((result) => {
-      if (this.jobs.get(id) !== job) return;
+      if (this.jobs.get(key) !== job) return;
       // A click just after a failed prefetch goes straight to stock yt-dlp.
       // Retain only a null result during this brief retry cooldown.
       job.until = !result ? now() + 10000 : result.reusable ? result.until : 0;
       const remaining = job.until - now();
       if (remaining <= 0) {
-        this.jobs.delete(id);
+        this.jobs.delete(key);
       } else {
-        job.timer = setTimeout(() => this.jobs.delete(id), remaining);
+        job.timer = setTimeout(() => this.jobs.delete(key), remaining);
       }
     });
     if (previous) clearTimeout(previous.timer);
@@ -225,7 +226,7 @@ export class YoutubeCache {
     }
   }
 
-  launch(id: string, url: string, args: string[]) {
+  launch(id: string, url: string, args: string[], format?: string) {
     if (!this.enabled) return;
     const page = new URL(url);
     const timed = page.hash ||
@@ -237,8 +238,10 @@ export class YoutubeCache {
       return;
     }
     const ticket = crypto.randomUUID();
-    const job = this.job(id, true)!;
-    this.tickets.set(ticket, { id, url, job, used: false });
+    const options = [...this.options];
+    if (format) options[options.indexOf("--format") + 1] = format;
+    const job = this.job(id, true, options)!;
+    this.tickets.set(ticket, { key: JSON.stringify([id, options]), options, url, job, used: false });
     setTimeout(() => this.tickets.delete(ticket), 35000);
     args.push(
       "--script-opts-append=ytdl_hook-ytdl_path=" + this.adapter,
@@ -258,18 +261,18 @@ export class YoutubeCache {
     if (!ticket || req.headers.has("origin") || !length || length > 16384) {
       return new Response(null, { status: 403 });
     }
-    const { id, url, job } = ticket;
+    const { key: jobKey, options, url, job } = ticket;
     if (ticket.used) {
       // The same mpv process is retrying a failed open. Force a fresh extraction.
-      if (this.jobs.get(id) === job) {
+      if (this.jobs.get(jobKey) === job) {
         clearTimeout(job.timer);
-        this.jobs.delete(id);
+        this.jobs.delete(jobKey);
       }
       this.tickets.delete(key);
       return new Response(null, { status: 204 });
     }
     ticket.used = true;
-    if (await req.text() !== [...this.options!, url].join("\0")) {
+    if (await req.text() !== [...options, url].join("\0")) {
       return new Response(null, { status: 204 });
     }
     const result = await job.promise;

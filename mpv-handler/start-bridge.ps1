@@ -44,6 +44,7 @@ function Wait-BridgeHealth([System.Diagnostics.Process]$Process) {
     throw "Could not verify $url for PID $($Process.Id). Check bridge.log and the port. Use Restart to upgrade a legacy bridge."
 }
 
+$reconnect = @()
 # Match the listener AND the launcher entry point. Never stop another checkout.
 $listener = Get-NetTCPConnection -State Listen | Where-Object {
     $_.LocalPort -eq $port -and $_.LocalAddress -eq '127.0.0.1'
@@ -60,11 +61,26 @@ if ($listener) {
         Wait-BridgeHealth $proc
         return
     }
+    if ($Action -eq 'Restart') {
+        # Only regular YouTube players launched by this particular bridge.
+        $reconnect = @(Get-CimInstance Win32_Process -Filter "Name='mpv.exe' AND ParentProcessId=$($proc.Id)" |
+            Sort-Object CreationDate | ForEach-Object {
+                if ($_.CommandLine -match '--input-ipc-server=\\\\\.\\pipe\\mpv-bridge-(yt_[a-f0-9]{8})(?=\s|"|$)') {
+                    "$($Matches[1]):$($_.ProcessId)"
+                }
+            })
+    }
     $proc.Kill()
     if (!$proc.WaitForExit(5000)) { throw 'Bridge did not exit.' }
     Write-Host "Stopped bridge PID $($proc.Id)."
 }
 if ($Action -eq 'Stop') { return }
 
-$child = Start-Process -FilePath $denoExe -ArgumentList $argString -WorkingDirectory $scriptDir -WindowStyle Hidden -PassThru
+$oldReconnect = $env:MPV_BRIDGE_RECONNECT
+try {
+    $env:MPV_BRIDGE_RECONNECT = $reconnect -join ','
+    $child = Start-Process -FilePath $denoExe -ArgumentList $argString -WorkingDirectory $scriptDir -WindowStyle Hidden -PassThru
+} finally {
+    $env:MPV_BRIDGE_RECONNECT = $oldReconnect
+}
 Wait-BridgeHealth $child

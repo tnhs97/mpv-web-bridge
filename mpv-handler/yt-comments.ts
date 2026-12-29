@@ -681,6 +681,19 @@ export function renderYouTubeCommentsHtml(videoId: string, ipcId: string): strin
 <script>
 const VIDEO_ID = ${JSON.stringify(safeVid)};
 const IPC_ID = ${JSON.stringify(safeIpc)};
+async function followQueue() {
+  try {
+    const response = await fetch("/yt/current?ipc=" + IPC_ID, { cache: "no-store" });
+    if (!response.ok) return;
+    const { videoId } = await response.json();
+    if (videoId && videoId !== VIDEO_ID) {
+      location.replace("/yt/comments?v=" + encodeURIComponent(videoId) + "&ipc=" + IPC_ID);
+      return;
+    }
+    setTimeout(followQueue, videoId ? 1500 : 4000);
+  } catch { /* bridge closed */ }
+}
+if (IPC_ID) setTimeout(followQueue, 4000);
 const listEl = document.getElementById("list");
 const titleEl = document.getElementById("video-title");
 const channelEl = document.getElementById("channel-name");
