@@ -1,6 +1,6 @@
 # mpv-web-bridge
 
-[![Windows CI](https://github.com/tnhs97/mpv-web-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/tnhs97/mpv-web-bridge/actions/workflows/ci.yml) · [v2.8.1 changes](CHANGELOG.md) · [MIT](LICENSE)
+[![Windows CI](https://github.com/tnhs97/mpv-web-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/tnhs97/mpv-web-bridge/actions/workflows/ci.yml) · [v2.9.2 changes](CHANGELOG.md) · [MIT](LICENSE)
 
 Play browser video in **mpv on Windows**. Click **▶ mpv** to pause YouTube or a Twitch VOD and continue at the same position. Use a thumbnail button to open another video without interrupting playback.
 
@@ -95,12 +95,12 @@ Check the [health endpoint](http://127.0.0.1:47832/health) before installing the
 Invoke-RestMethod http://127.0.0.1:47832/health | ConvertTo-Json
 ```
 
-Look for `"version": "2.8.1"`, the process ID (`pid`), `"ok": true`, `"exists": true` and the expected path to `mpv.exe`. The `youtube` object reports cache availability, prefetch mode and whether a matching unpacked extractor was found. The packed extractor can also use the cache.
+Look for `"version": "2.9.2"`, the process ID (`pid`), `"ok": true`, `"exists": true` and the expected path to `mpv.exe`. The `youtube` object reports cache availability, prefetch mode and whether a matching unpacked extractor was found. The packed extractor can also use the cache.
 
 ### 3. Install the userscript
 
 1. Open [the local userscript](http://127.0.0.1:47832/mpv-forwarder.user.js) with the extension enabled. If it returns 404, import [the script](userscript/mpv-forwarder.user.js) from disk.
-2. Confirm the install or update and allow requests to `127.0.0.1` if prompted. Verify **2.8.1** in the extension dashboard. The local link serves your checkout, while automatic updates follow GitHub `main`.
+2. Confirm the install or update and allow requests to `127.0.0.1` if prompted. Verify **2.9.2** in the extension dashboard. The local link serves your checkout, while automatic updates follow GitHub `main`.
 3. Reload YouTube, play a video and click **▶ mpv**. The browser should pause and mpv should resume near the same frame.
 
 ## Use
@@ -111,6 +111,28 @@ Look for `"version": "2.8.1"`, the process ID (`pid`), `"ok": true`, `"exists": 
 | Hover a YouTube, Twitch or Kick thumbnail and click its mpv button | Open the linked item independently. YouTube inline previews also work. |
 | Press `Alt+M` | Send the hovered HTTP(S) link first. Otherwise send the detected stream or current page. Move off links to transfer playback. The shortcut ignores editable fields. |
 | Choose **Play detected stream / page in mpv** in the extension menu | Transfer the current player without relying on hover or keyboard focus. |
+| Right-click an mpv button | Play, append, select videos, open a separate player or play audio only. |
+| Shift + click | Append a YouTube video to the most recent regular YouTube player. The first append starts a player. |
+| Ctrl + click | Start a separate player even during the duplicate-launch cooldown. This player stays separate from the queue. |
+| Alt + click | Play audio only. |
+| Click **Audio** or press `Alt+A` | Choose an available audio track. |
+| Click **List** or press `Alt+P` | Play a queued entry, move it up or down, or remove an upcoming item. |
+
+**Shortcut guide** — hover over either mpv button for about half a second, or focus it with Tab. Hold Shift, Alt or Ctrl to highlight what a click will do. A drag previews the action before release. Press Esc to cancel. The guide omits unavailable actions and hides the drag column when gestures are off.
+
+![Browser guide with Shift held to highlight Append to queue](docs/browser-shortcuts.png)
+
+**YouTube playlists** — right-click each thumbnail's mpv button and choose **Select video**. The selection bar lets you play or append up to 50 videos in selection order. Use **Deselect video** or **Clear** to change your selection. Appending leaves browser playback alone. Queue items start from canonical watch URLs, including Shorts. Use mpv's playlist controls to navigate. The comments panel follows the current video. The bridge uses a PowerShell named-pipe relay for active queues and checks mpv’s reply before confirming an append. On restart the launcher can reconnect to regular YouTube players started by the outgoing bridge.
+
+**Gestures** are on by default. Drag at least 32 pixels with the left mouse button from an mpv button. Right plays, left appends on YouTube, up plays audio only and down opens the options menu. Use **Toggle mpv button gestures** in the userscript manager to change the preference. Other open tabs pick it up on reload.
+
+### In-player controls
+
+Move the mouse over mpv to reveal the controls. Click the timeline to seek. Click the volume percentage to mute, **CC** for subtitles or the corner icon for fullscreen. Type to filter a panel, use the wheel or arrow keys to browse, then click an entry or press Enter. Esc closes the panel. The highlighted marker shows the playing selection.
+
+The [player UI](portable_config/scripts/bridge-player/main.lua) uses mpv's Lua and OSD APIs. No UI plugin installation is required. Copy the whole `bridge-player` directory if you maintain a separate configuration. The supplied `mpv.conf` disables the stock OSC. To revert, move the directory outside `scripts` and restore `osc=yes`.
+
+**Video and audio** — mpv automatically requests the best available video and audio from yt-dlp, with a combined stream as fallback. Streamlink requests best quality for Twitch and Kick live channels. Direct links and captured streams depend on the source. Alt-click still launches audio only. A combined source may transfer video data even with the picture disabled.
 
 On Windows, the bridge requests keyboard focus once when the new mpv window appears, so you can use playback shortcuts immediately. This requires an mpv build with LuaJIT. You can switch back to the browser normally.
 
@@ -149,13 +171,12 @@ See the [benchmark method, resource measurements and recovery tests](docs/youtub
 
 ### mpv
 
-[The supplied configuration](portable_config/mpv.conf) opens a window immediately, uses `hwdec=auto-safe` and enables caching. It requests 20 seconds of read-ahead with forward and backward limits of 150 MiB and 75 MiB. The default format is `bestvideo[height<=?1080]+bestaudio/best`. It permits unknown heights and falls back to a combined format, so 1080p is a preference.
+[The supplied configuration](portable_config/mpv.conf) opens a window immediately, uses `hwdec=auto-safe` and enables caching. It requests 20 seconds of read-ahead with forward and backward limits of 150 MiB and 75 MiB. The default format is `bestvideo+bestaudio/best` with no resolution cap.
 
-Put machine-specific overrides in `portable_config\mpv.local.conf`. This file is ignored by Git and included last. For example, to use Firefox cookies for videos your account can access and prefer video up to 1440p, use the following settings.
+Put machine-specific overrides in `portable_config\mpv.local.conf`. This file is ignored by Git and included last. For example, to use Firefox cookies for videos your account can access, use the following settings.
 
 ```ini
 ytdl-raw-options=cookies-from-browser=firefox
-ytdl-format=bestvideo[height<=?1440]+bestaudio/best
 ```
 
 Cookie access is optional. Background extraction uses the same configured browser identity. The cache recognizes the portable format setting and a simple `cookies-from-browser` override. Additional raw options, including custom automatic subtitle settings, can send playback through direct extraction instead. Restart the bridge after changing extraction settings.
@@ -217,7 +238,8 @@ The bridge binds to IPv4 loopback. `POST /play`, `POST /yt/prefetch` and `GET /y
 | Routes | Purpose |
 | --- | --- |
 | `GET /health`, `GET /mpv-forwarder.user.js` | Inspect the active setup or load the local userscript |
-| `POST /play` | Send JSON with `url` and optional `startSeconds`, `referer` and `ua`. A successful response can mean a process started or a duplicate was suppressed. |
+| `GET /yt/current` | Same-origin comments panel lookup for the paired queue. |
+| `POST /play` | Send JSON with `url` and optional `startSeconds`, `referer`, `ua`, `quality` (default, best or audio as strings), `action` (play, append or new) and `items` (additional YouTube URLs after the first URL). A successful response can mean a process started or a duplicate was suppressed. |
 | `POST /yt/prefetch`, `POST /yt/claim` | Prefetch accepts `videoId` and optional `hover`. The player inherits a one-use ticket for the adapter to claim extraction data. |
 | `GET /yt/comments`, `GET /yt/comments/api` | Render the panel and fetch comments, sorting and reply pages |
 | `POST /yt/seek`, `POST /yt/comments/translate` | Seek the paired player or translate selected text |
@@ -260,10 +282,10 @@ Run these commands from the checkout. Set `MPV_BRIDGE_PORT` to the running port 
 
 The launcher checks the loopback listener, Deno command line and handler directory before stopping a process. If it refuses a different checkout or a manually launched command, stop that instance from its original checkout or console.
 
-**Upgrading from 2.8.0 or earlier**
+**Upgrading from 2.9.0 or earlier**
 
 1. Update the checkout or copy the updated folders. Rebuild any optional Rust helpers whose source changed.
-2. Run `.\mpv-handler\restart-bridge.bat`. Check [health](http://127.0.0.1:47832/health) for version **2.8.1**. Existing `mpv-handler` junctions can stay in place. The bridge now looks for the userscript beside the junction target.
+2. Run `.\mpv-handler\restart-bridge.bat`. Check [health](http://127.0.0.1:47832/health) for version **2.9.2**. Existing `mpv-handler` junctions can stay in place. The bridge now looks for the userscript beside the junction target.
 3. If your sign-in entry still uses VBS, run `.\mpv-handler\install-autostart.bat` once from the checkout to replace it with the PowerShell launcher.
 4. [Update the userscript](#3-install-the-userscript) and reload open tabs. For a 404, check that the checkout includes `userscript\mpv-forwarder.user.js` and that you restarted the intended installation.
 
