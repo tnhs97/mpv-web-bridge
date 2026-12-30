@@ -188,6 +188,16 @@ export class PlaybackQueues {
     const [path] = await this.connect(id).send([["get_property", "path"]]);
     return typeof path === "string" ? path : "";
   }
+  async clock(id: string) {
+    const [path, time] = await this.connect(id).send([
+      ["get_property", "path"],
+      ["get_property", "time-pos"],
+    ]);
+    if (typeof path !== "string" || typeof time !== "number") {
+      throw Error("Player starting");
+    }
+    return { path, time };
+  }
   append(urls: string[]) {
     const id = Array.from(this.destinations).at(-1);
     if (!id) return null;

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chat replay</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#101114;color:#eeeef2;font:14px/1.45 system-ui;display:flex;flex-direction:column;height:100vh}
+header {display:flex;align-items:center;gap:10px;padding:16px;border-bottom:1px solid #34343e;background:#18191e}
+#clock {margin-left:auto;font-variant-numeric:tabular-nums;color:#ddd}
+#site {color:#c6a3ff;font-weight:700}
+main {overflow:auto;flex:1;padding:10px 14px;overflow-wrap:anywhere;scrollbar-width:thin}
+p {margin:0;padding:5px 0}
+time {color:#a5a7b4;font-size:11px;margin-right:7px;font-variant-numeric:tabular-nums}
+footer {color:#b1b3bf;padding:9px 14px;font-size:12px;border-top:1px solid #282a32}
+button {position:fixed;bottom:46px;align-self:center;padding:9px 17px;border:0;border-radius:22px;background:#e5dcff;color:#211934;cursor:pointer}
+</style>
+<header><span id="site">mpv</span><strong>Chat replay</strong><span id="clock">–</span></header>
+<main></main>
+<button hidden>Jump to current time</button>
+<footer>Waiting for playback…</footer>
+<script>
+const ipc = new URLSearchParams(location.search).get("ipc");
+document.title = "Chat replay · " + ipc;
+const main = document.querySelector("main"), jump = document.querySelector("button");
+const statusLine = document.querySelector("footer"), clock = document.querySelector("#clock"), site = document.querySelector("#site");
+const colors = ["#9acbff","#ffad99","#a7e9ba","#efb0ff","#ffe09e","#99e6e0"];
+const stamp = t => new Date(t*1000).toISOString().slice(11,19);
+let current, lastTime = -1, tail, stopped = false;
+function bottom() { main.scrollTop = main.scrollHeight; jump.hidden = true; }
+main.onscroll = () => jump.hidden = main.scrollHeight-main.scrollTop-main.clientHeight < 30;
+jump.onclick = bottom;
+function update(state) {
+  if (state.videoId) {
+    stopped = true;
+    location.replace("/yt/comments?v=" + encodeURIComponent(state.videoId) + "&ipc=" + encodeURIComponent(ipc));
+    return;
+  }
+  const reset = current !== state.id || state.time < lastTime - 1 || state.time > lastTime + 8;
+  if (reset) { main.replaceChildren(); tail = undefined; current = state.id; jump.hidden = true; }
+  if (!state.site) {
+    clock.textContent = "–"; site.textContent = "mpv";
+    statusLine.textContent = "Waiting for a Twitch or Kick recording…"; return;
+  }
+  lastTime = state.time;
+  site.textContent = state.site;
+  site.style.color = state.site === "Kick" ? "#82ed8b" : "#c6a3ff";
+  clock.textContent = stamp(state.time);
+  statusLine.textContent = state.error ? state.error + " · Retrying…" :
+    state.rows.length ? "Synced to mpv" : "No messages at this time";
+  const i = state.rows.findIndex(m => m.id === tail);
+  if (i < 0 && state.rows.length) main.replaceChildren();
+  for (const m of state.rows.slice(i+1)) {
+    const row = document.createElement("p"), t = document.createElement("time"), name = document.createElement("b");
+    t.textContent = stamp(m.at);
+    name.textContent = m.user;
+    name.style.color = colors[Array.from(m.user).reduce((n,c)=>n+c.codePointAt(0),0)%colors.length];
+    const body = document.createElement("span");
+    body.textContent = m.text;
+    row.append(t,name,": ",body);
+    main.append(row); tail = m.id;
+  }
+  while (main.childElementCount > 300) main.firstChild.remove();
+  if (jump.hidden) bottom();
+}
+async function poll() {
+  try {
+    const r = await fetch("/replay/state?ipc=" + encodeURIComponent(ipc), {cache:"no-store"});
+    if (r.status === 404) { stopped = true; statusLine.textContent = "Player closed"; window.close(); return; }
+    if (!r.ok) throw Error();
+    update(await r.json());
+  } catch { statusLine.textContent = "Waiting for mpv…"; }
+  if (!stopped) setTimeout(poll, 750);
+}
+poll();
+</script>
+</html>

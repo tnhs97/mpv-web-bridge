@@ -686,7 +686,11 @@ async function followQueue() {
   try {
     const response = await fetch("/yt/current?ipc=" + IPC_ID, { cache: "no-store" });
     if (!response.ok) return;
-    const { videoId, following } = await response.json();
+    const { videoId, following, vod } = await response.json();
+    if (vod) {
+      location.replace("/replay?ipc=" + encodeURIComponent(IPC_ID));
+      return;
+    }
     const away = Boolean(following && !videoId);
     document.querySelector("header").style.display = away ? "none" : "";
     document.querySelector("main").style.display = away ? "none" : "";

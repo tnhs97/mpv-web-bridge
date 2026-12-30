@@ -9,6 +9,7 @@ import {
 } from "./yt-comments.ts";
 import { blinkExecutable, isNonEnglish, translateComment } from "./comment-translation.ts";
 import { PlaybackQueues, queueUrls } from "./playback.ts";
+import { companion, Replay, vodSource } from "./replay.ts";
 import { YoutubeCache } from "./youtube-cache.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
@@ -196,17 +197,18 @@ function resolveEdge(): string | null {
   return null;
 }
 
-function launchYouTubeCommentsWindow(
+function launchPanel(
   localBase: string,
-  videoId: string,
+  videoId: string | null,
   ipcId: string,
   logLine: (msg: string) => void,
 ): number | null {
   const edgeExe = resolveEdge();
   if (!edgeExe) return null;
   try {
-    const appUrl = `${localBase}/yt/comments?v=${encodeURIComponent(videoId)}&ipc=${encodeURIComponent(ipcId)}`;
-    logLine(`Launching YouTube comments panel for ${videoId}`);
+    const appUrl = videoId ? `${localBase}/yt/comments?v=${encodeURIComponent(videoId)}&ipc=${encodeURIComponent(ipcId)}`
+      : `${localBase}/replay?ipc=${encodeURIComponent(ipcId)}`;
+    logLine(videoId ? "Launching YouTube comments" : "Launching VOD chat replay");
     const child = new Deno.Command(edgeExe, {
       args: [`--app=${appUrl}`],
       stdout: "null",
@@ -216,7 +218,7 @@ function launchYouTubeCommentsWindow(
     child.unref();
     return pid;
   } catch (err) {
-    logLine(`YouTube comments window failed: ${String(err)}`);
+    logLine(`Companion window failed: ${String(err)}`);
     return null;
   }
 }
@@ -351,12 +353,16 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
   const hlsProxy = options.hlsProxy ?? new HlsProxy(localBase, logLine);
   const queues = new PlaybackQueues();
   const queued = new Set<string>();
+  const replays = new Map<string, Replay>();
+  const players = new Map<string, { pid: number; panel: boolean }>();
   const launching = new Map<string, symbol>();
   const activeYtIpcIds = options.activeYtIpcIds ?? new Set<string>();
   function forgetPlayer(id: string) {
     activeYtIpcIds.delete(id);
     queues.remove(id);
     queued.delete(id);
+    replays.delete(id);
+    players.delete(id);
   }
   // Only the launcher supplies this list. Verify each pipe's owner before reuse.
   const reconnect = Promise.all((options.reconnect || "").split(",").map(async pair => {
@@ -469,14 +475,36 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       }
     }
 
-    if (req.method === "GET" && pathname === "/yt/current") {
+    if (req.method === "GET" && pathname === "/replay") {
+      const id = reqUrl.searchParams.get("ipc") || "";
+      if (!activeYtIpcIds.has(id) || reqUrl.origin !== localBase) return new Response(null, {status:404});
+      return new Response(await Deno.readTextFile(new URL("./replay.html", import.meta.url)), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" },
+      });
+    }
+
+    if (req.method === "GET" && ["/yt/current", "/replay/state"].includes(pathname)) {
       const id = reqUrl.searchParams.get("ipc") || "";
       if (reqUrl.origin !== localBase || req.headers.get("sec-fetch-site") !== "same-origin" || !activeYtIpcIds.has(id)) {
         return jsonResponse({ ok: false }, 404);
       }
-      if (!queued.has(id)) return jsonResponse({videoId:null});
-      const path = await queues.currentPath(id).catch(() => "");
-      return jsonResponse({ videoId: extractYouTubeVideoId(path), following: Boolean(path) });
+      if (pathname === "/yt/current") {
+        if (!queued.has(id)) return jsonResponse({videoId:null});
+        const path = await queues.currentPath(id).catch(() => "");
+        return jsonResponse({ ...companion(path), following: Boolean(path) });
+      }
+      const clock = await queues.clock(id).catch(() => null);
+      if (!clock) return jsonResponse({}, 503);
+      const { videoId, vod } = companion(clock.path);
+      if (!vod) return jsonResponse({ videoId });
+      let replay = replays.get(id);
+      if (!replay || replay.vod.id !== vod.id) {
+        replay = new Replay(vod);
+        replays.set(id, replay);
+      }
+      return jsonResponse(await replay.snapshot(clock.time));
     }
 
     if (req.method === "POST" && pathname === "/yt/seek") {
@@ -566,6 +594,14 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
             queued.add(pending.id);
             try {
               const count = await pending.done;
+              const player = players.get(pending.id);
+              if (player && !player.panel && items.some(vodSource)) {
+                const panel = launchPanel(localBase, null, pending.id, logLine);
+                if (panel) {
+                  player.panel = true;
+                  tileSideBySide({mpvPid: player.pid, chatPid: panel, chatProcName: "msedge", chatTitle: pending.id}, logLine);
+                }
+              }
               logLine(`Queue append confirmed: added ${items.length}, playlist count ${count}`);
               return jsonResponse({ ok: true, appended: items.length, count });
             } catch (err) {
@@ -586,13 +622,10 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const chatPid = twitchChannel ? launchChatterino(mpvDir, twitchChannel, logLine) : null;
         // Keep the existing pipe prefix so the launcher can reconnect across upgrades.
         const queueTarget = batch || (action !== "new" && Boolean(queueUrls([url])));
-        const ytIpcId = ytVideoId || queueTarget
+        const replayPanel = (items ?? [url]).some(vodSource);
+        const ytIpcId = ytVideoId || queueTarget || replayPanel
           ? `yt_${queueTarget ? "" : "separate_"}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
-        const ytWinPid = ytVideoId && ytIpcId
-          ? launchYouTubeCommentsWindow(localBase, ytVideoId, ytIpcId, logLine)
-          : null;
-
-        const sidePanelLaunched = chatPid !== null || ytWinPid !== null;
+        const sidePanelLaunched = chatPid !== null || Boolean(ytVideoId || replayPanel);
         const playerBaseArgs = sidePanelLaunched
           ? ["--ontop", "--script-opts=bring-to-front=yes", "--auto-window-resize=no"]
           : ["--ontop", "--script-opts=bring-to-front=yes"];
@@ -668,9 +701,12 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           stderr: "null",
         }).spawn();
         const mpvPid = child.pid;
+        const ytWinPid = (ytVideoId || replayPanel) && ytIpcId
+          ? launchPanel(localBase, ytVideoId, ytIpcId, logLine) : null;
         if (ytIpcId) {
           activeYtIpcIds.add(ytIpcId);
           queues.add(ytIpcId, queueTarget);
+          players.set(ytIpcId, {pid:mpvPid, panel:ytWinPid !== null});
           if (items && items.length > 1) queued.add(ytIpcId);
         }
         const timer = setTimeout(unlockLaunch, launchCooldownMs);
@@ -690,13 +726,13 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
             },
             logLine,
           );
-        } else if (ytWinPid !== null && ytVideoId) {
+        } else if (ytWinPid !== null && ytIpcId) {
           tileSideBySide(
             {
               mpvPid,
               chatPid: ytWinPid,
               chatProcName: "msedge",
-              chatTitle: ytVideoId,
+              chatTitle: ytVideoId || ytIpcId,
             },
             logLine,
           );
@@ -706,7 +742,8 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           launcher: proxiedUrl ? "mpv-hls-proxy" : "mpv",
           mpv: mpvExe,
           chat: chatPid !== null,
-          comments: ytWinPid !== null,
+          comments: ytWinPid !== null && Boolean(ytVideoId),
+          replay: ytWinPid !== null && !ytVideoId,
         });
       } catch (err) {
         unlockLaunch();
