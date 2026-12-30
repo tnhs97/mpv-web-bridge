@@ -15,7 +15,7 @@ import { YoutubeCache } from "./youtube-cache.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
 const HOST = "127.0.0.1";
-const BRIDGE_VERSION = "2.9.2";
+const BRIDGE_VERSION = "2.9.3";
 const DEFAULT_PORT = 47832;
 
 export function resolvePort(raw: string | undefined = Deno.env.get("MPV_BRIDGE_PORT")): number {
