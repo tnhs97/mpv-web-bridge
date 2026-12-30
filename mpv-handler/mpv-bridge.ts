@@ -10,6 +10,7 @@ import {
 import { blinkExecutable, isNonEnglish, translateComment } from "./comment-translation.ts";
 import { PlaybackQueues, queueUrls } from "./playback.ts";
 import { companion, Replay, vodSource } from "./replay.ts";
+import { emotesFor } from "./seventv.ts";
 import { YoutubeCache } from "./youtube-cache.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
@@ -481,14 +482,19 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       return new Response(await Deno.readTextFile(new URL("./replay.html", import.meta.url)), {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
-          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" },
+          "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https://cdn.7tv.app https://files.kick.com https://static-cdn.jtvnw.net; connect-src 'self'; frame-ancestors 'none'" },
       });
     }
 
-    if (req.method === "GET" && ["/yt/current", "/replay/state"].includes(pathname)) {
+    if (req.method === "GET" && ["/yt/current", "/replay/state", "/replay/emotes"].includes(pathname)) {
       const id = reqUrl.searchParams.get("ipc") || "";
       if (reqUrl.origin !== localBase || req.headers.get("sec-fetch-site") !== "same-origin" || !activeYtIpcIds.has(id)) {
         return jsonResponse({ ok: false }, 404);
+      }
+      if (pathname === "/replay/emotes") {
+        const replay = replays.get(id);
+        if (!replay || replay.vod.id !== reqUrl.searchParams.get("vod")) return jsonResponse({}, 404);
+        return jsonResponse(await emotesFor(replay.channel));
       }
       if (pathname === "/yt/current") {
         if (!queued.has(id)) return jsonResponse({videoId:null});
