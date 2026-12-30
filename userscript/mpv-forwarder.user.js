@@ -42,7 +42,7 @@
   }
 
   function isNativeExtractorHost(hostname) {
-    return /(?:^|\.)(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|reddit\.com|v\.redd\.it|x\.com|twitter\.com|vimeo\.com|bilibili\.com|nicovideo\.jp|dailymotion\.com|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|soundcloud\.com|rumble\.com|odysee\.com)$/i.test(
+    return /(?:^|\.)(?:youtube\.com|youtu\.be|twitch\.tv|kick\.com|reddit\.com|v\.redd\.it|x\.com|twitter\.com)$/i.test(
       hostname
     );
   }
@@ -1588,6 +1588,14 @@
     GM_registerMenuCommand("Play detected stream / page in mpv", sendCurrentPlayer);
   }
 
+  function hasPageVideoMedia() {
+    return Boolean(
+      document.querySelector(
+        'video, shreddit-player, shreddit-player-2, [data-testid="videoPlayer"], [data-testid="videoComponent"]'
+      )
+    );
+  }
+
   function isSupportedNativePage() {
     const h = window.location.hostname;
     const p = window.location.pathname;
@@ -1603,13 +1611,8 @@
       const first = p.replace(/^\/+/, "").split("/")[0]?.toLowerCase() || "";
       return Boolean(first) && !KICK_RESERVED.has(first);
     }
-    if (/(?:^|\.)reddit\.com$/i.test(h)) return p.includes("/comments/");
-    if (/(?:^|\.)(?:x|twitter)\.com$/i.test(h)) return p.includes("/status/");
-    if (/(?:^|\.)vimeo\.com$/i.test(h)) return /^\/\d+/.test(p);
-    if (/(?:^|\.)bilibili\.com$/i.test(h)) return p.startsWith("/video/") || p.startsWith("/bangumi/play/");
-    if (/(?:^|\.)nicovideo\.jp$/i.test(h)) return p.startsWith("/watch/");
-    if (/(?:^|\.)dailymotion\.com$/i.test(h)) return p.startsWith("/video/");
-    if (/(?:^|\.)tiktok\.com$/i.test(h)) return p.includes("/video/");
+    if (/(?:^|\.)reddit\.com$/i.test(h)) return p.includes("/comments/") && hasPageVideoMedia();
+    if (/(?:^|\.)(?:x|twitter)\.com$/i.test(h)) return p.includes("/status/") && hasPageVideoMedia();
     return false;
   }
 

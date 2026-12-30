@@ -2,6 +2,23 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
 
+test("opt-in hosts only offer the enable command on first visit", () => {
+  const script = require("node:fs").readFileSync("userscript/mpv-forwarder.user.js", "utf8");
+  for (const domain of [
+    "vimeo.com", "bilibili.com", "nicovideo.jp", "tiktok.com", "dailymotion.com",
+    "instagram.com", "facebook.com", "fb.watch", "soundcloud.com", "rumble.com", "odysee.com",
+  ]) {
+    const commands = [];
+    const window = { location: { hostname: "www." + domain } };
+    window.self = window.top = window;
+    require("node:vm").runInNewContext(script, {
+      window, GM_getValue: () => [], GM_setValue() {},
+      GM_registerMenuCommand: label => commands.push(label),
+    });
+    assert.deepEqual(commands, ["Enable ▶ mpv on " + domain]);
+  }
+});
+
 test("thumbnail leaves playback alone and player sends the click-time position", async () => {
   const browser = await chromium.launch({ channel: "msedge" });
   try {
@@ -507,6 +524,18 @@ test("pill styling and placement cover player, scroll, toast, and adaptive thumb
     assert.ok(toastBox.y + toastBox.height <= dockBox.y);
     await dockPage.close();
 
+    const textPage = await browser.newPage();
+    textPage.setDefaultTimeout(5000);
+    await textPage.route("**/*", route => route.fulfill({
+      contentType: "text/html",
+      body: `<article>Just a text discussion</article>`,
+    }));
+    await installScript(textPage);
+    await textPage.goto("https://www.reddit.com/r/mpv/comments/abc123/discussion/");
+    assert.equal(await textPage.locator("#mpv-forwarder-btn").count(), 0);
+    await textPage.goto("https://x.com/user/status/1234567890");
+    assert.equal(await textPage.locator("#mpv-forwarder-btn").count(), 0);
+    await textPage.close();
   } finally {
     await browser.close();
   }
