@@ -359,18 +359,69 @@
   let stateResetTimer = null;
   let activeThumbEl = null;
   let activeThumbUrl = "";
+  let activeThumbMatch = null;
+  let activePlayerAnchor = null;
+  let playerDocked = false;
+  let playerIdleTimer = null;
+  let lastPlayerMoveAt = 0;
   let thumbHideTimer = null;
   let thumbResetTimer = null;
+  let thumbSettleTimers = [];
+  const PLAYER_IDLE_HIDE_MS = 2500;
+  const PLAYER_LEAVE_HIDE_MS = 350;
+  const playerResizeObserver = typeof ResizeObserver === "function"
+    ? new ResizeObserver(() => positionButton())
+    : null;
+
+  function revealPlayerPill(delayMs = PLAYER_IDLE_HIDE_MS) {
+    const btn = document.getElementById("mpv-forwarder-btn");
+    if (!btn || btn.style.display === "none") return;
+    btn.classList.add("is-revealed");
+    clearTimeout(playerIdleTimer);
+    if (delayMs > 0) schedulePlayerPillHide(delayMs);
+  }
+
+  function schedulePlayerPillHide(delayMs = PLAYER_IDLE_HIDE_MS) {
+    clearTimeout(playerIdleTimer);
+    playerIdleTimer = setTimeout(() => {
+      const btn = document.getElementById("mpv-forwarder-btn");
+      if (!btn) return;
+      if (btn.matches(":hover") || btn.matches(":focus-visible") || menu || cancelDrag || btnState !== "idle") {
+        return;
+      }
+      btn.classList.remove("is-revealed");
+      if (guideOwner === btn) hideGuide();
+    }, delayMs);
+  }
+
+  function setObservedPlayer(anchor) {
+    if (activePlayerAnchor === anchor) return;
+    if (playerResizeObserver) {
+      if (activePlayerAnchor) playerResizeObserver.unobserve(activePlayerAnchor);
+      if (anchor) playerResizeObserver.observe(anchor);
+    }
+    activePlayerAnchor = anchor;
+    if (anchor) revealPlayerPill(PLAYER_IDLE_HIDE_MS);
+  }
+
+  function syncToastOffset(docked) {
+    playerDocked = docked;
+    const toast = document.getElementById("mpv-forwarder-toast");
+    if (toast) toast.classList.toggle("has-docked-pill", docked);
+  }
 
   function showToast(text, isError = false) {
     let el = document.getElementById("mpv-forwarder-toast");
     if (!el) {
       el = document.createElement("div");
       el.id = "mpv-forwarder-toast";
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
       document.body.appendChild(el);
     }
     el.textContent = text;
     el.classList.toggle("is-error", isError);
+    el.classList.toggle("has-docked-pill", playerDocked);
     el.classList.add("show");
     clearTimeout(el._timer);
     el._timer = setTimeout(() => el.classList.remove("show"), isError ? 4000 : 2400);
@@ -481,8 +532,10 @@
   }
 
   function closeMenu() {
-    menu?.remove();
+    if (!menu) return;
+    menu.remove();
     menu = null;
+    schedulePlayerPillHide(1200);
   }
   document.addEventListener("pointerdown", e => {
     if (menu && !menu.contains(e.target)) closeMenu();
@@ -579,6 +632,7 @@
   function showGuide(btn, target, e) {
     hideGuide();
     if (!target || menu || cancelDrag || !btn.getClientRects().length ||
+        btn.classList.contains("is-offscreen") ||
         (btn.id === "mpv-forwarder-btn" && btnState === "detecting")) return;
     guideOwner = btn;
     guide = document.createElement("div");
@@ -599,7 +653,8 @@
     }
     document.body.appendChild(guide);
     const r = btn.getBoundingClientRect();
-    positionGuide(r.left, r.bottom + 8, r.top - 8);
+    const guideLeft = r.right >= guide.offsetWidth + 8 ? r.right - guide.offsetWidth : r.left;
+    positionGuide(guideLeft, r.bottom + 8, r.top - 8);
     highlightAction(e);
   }
   function previewDrag(action, e, target) {
@@ -880,7 +935,7 @@
   });
   window.addEventListener(MSG_TYPE, (e) => handleIncomingStream(e.detail, null));
 
-  // 3. YouTube thumbnail hover badge (single floating overlay — zero per-card DOM bloat)
+  // 3. YouTube/Twitch/Kick thumbnail hover pill (single floating overlay — zero per-card DOM bloat)
   function ensureThumbButton() {
     if (!document.body) return null;
     let btn = document.getElementById("mpv-thumb-btn");
@@ -890,7 +945,7 @@
       onPillHover(btn, () => activeThumbUrl);
       btn.type = "button";
       btn.setAttribute("aria-label", "Play this video in mpv");
-      setButtonNodes(btn, null, "▶ mpv");
+      setButtonNodes(btn, "mpv-play", "mpv", "▶");
 
       btn.addEventListener("mouseenter", () => clearTimeout(thumbHideTimer));
       btn.addEventListener("mouseleave", () => scheduleHideThumbButton());
@@ -900,6 +955,7 @@
         btn.classList.remove("is-sent", "is-error");
         btn.classList.add("is-launching");
         setButtonNodes(btn, "mpv-spin", "mpv...");
+        positionThumbButton();
 
         sendToMpv(target, {
           ...options,
@@ -908,18 +964,22 @@
             btn.classList.remove("is-launching");
             btn.classList.add("is-sent");
             setButtonNodes(btn, null, "✓ mpv");
+            positionThumbButton();
             thumbResetTimer = setTimeout(() => {
               btn.classList.remove("is-sent");
-              setButtonNodes(btn, null, "▶ mpv");
+              setButtonNodes(btn, "mpv-play", "mpv", "▶");
+              positionThumbButton();
             }, 1600);
           },
           onError() {
             btn.classList.remove("is-launching");
             btn.classList.add("is-error");
             setButtonNodes(btn, null, "✗ err");
+            positionThumbButton();
             thumbResetTimer = setTimeout(() => {
               btn.classList.remove("is-error");
-              setButtonNodes(btn, null, "▶ mpv");
+              setButtonNodes(btn, "mpv-play", "mpv", "▶");
+              positionThumbButton();
             }, 2000);
           },
         });
@@ -930,12 +990,21 @@
     return btn;
   }
 
+  function clearThumbSettleTimers() {
+    while (thumbSettleTimers.length) clearTimeout(thumbSettleTimers.pop());
+  }
+
   function hideThumbButton() {
     clearTimeout(thumbHideTimer);
+    clearThumbSettleTimers();
     activeThumbEl = null;
     activeThumbUrl = "";
+    activeThumbMatch = null;
     const btn = document.getElementById("mpv-thumb-btn");
-    if (btn) btn.style.display = "none";
+    if (btn) {
+      if (guideOwner === btn) hideGuide();
+      btn.style.display = "none";
+    }
   }
 
   function scheduleHideThumbButton() {
@@ -967,9 +1036,16 @@
         Boolean(link.closest("ytd-thumbnail, ytd-video-preview, ytd-playlist-thumbnail, yt-thumbnail-view-model, ytm-shorts-lockup-view-model")) ||
         Boolean(link.querySelector("img, yt-image, yt-thumbnail-view-model, ytd-moving-thumbnail-renderer"));
       if (!isThumb) return null;
-      const r = link.getBoundingClientRect();
+      const mediaEl = link.querySelector("yt-thumbnail-view-model, ytd-thumbnail, img") ||
+        link.closest("yt-thumbnail-view-model, ytd-thumbnail") ||
+        link;
+      const mr = mediaEl.getBoundingClientRect();
+      const r = mr.width >= 110 && mr.height >= 60 ? mr : link.getBoundingClientRect();
       if (r.width < 110 || r.height < 60 || r.bottom < 0 || r.top > window.innerHeight) return null;
-      return { el: link, url: link.href, rect: r };
+      const isShortsCard =
+        (link.pathname && link.pathname.startsWith("/shorts/")) ||
+        Boolean(link.closest("ytm-shorts-lockup-view-model, ytd-reel-item-renderer"));
+      return { el: link, mediaEl, url: link.href, rect: r, kind: isShortsCard ? "yt-shorts" : "yt-thumb" };
     }
 
     if (isTwitchHost(host)) {
@@ -990,7 +1066,7 @@
       if (!isThumb) return null;
       const r = link.getBoundingClientRect();
       if (r.width < 110 || r.height < 60 || r.bottom < 0 || r.top > window.innerHeight) return null;
-      return { el: link, url: link.href, rect: r };
+      return { el: link, url: link.href, rect: r, kind: "top-right" };
     }
 
     if (isKickHost(host)) {
@@ -1011,24 +1087,119 @@
       if (!isThumb) return null;
       const r = link.getBoundingClientRect();
       if (r.width < 110 || r.height < 60 || r.bottom < 0 || r.top > window.innerHeight) return null;
-      return { el: link, url: link.href, rect: r };
+      return { el: link, url: link.href, rect: r, kind: "top-right" };
     }
 
     return null;
+  }
+
+  function isVisibleElement(el) {
+    const cs = getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity) > 0.05;
+  }
+
+  function getYouTubeTopRightControls(match, rect) {
+    if (match.kind !== "yt-thumb" && match.kind !== "yt-preview") return null;
+    const root = match.kind === "yt-preview"
+      ? match.el
+      : (match.el.closest("ytd-thumbnail, yt-thumbnail-view-model, ytd-playlist-thumbnail, yt-lockup-view-model") || match.el);
+    const selectors = match.kind === "yt-preview"
+      ? ".ytInlinePlayerControlsTopRightControls, .ytInlinePlayerControlsTopRightControls button, .ytmMuteButtonButton, .ytmClosedCaptioningButtonButton, .ytp-inline-preview-controls, .ytp-inline-preview-ui button, .ytp-mute-button, .ytp-subtitles-button, #hover-overlays > *"
+      : "#hover-overlays > *, ytd-thumbnail-overlay-toggle-button-renderer, yt-thumbnail-hover-overlay-toggle-actions-view-model button, yt-thumbnail-hover-overlay-toggle-actions-view-model toggle-button-view-model";
+    let minLeft = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+    let found = false;
+    for (const el of root.querySelectorAll(selectors)) {
+      if (!isVisibleElement(el)) continue;
+      const cr = el.getBoundingClientRect();
+      if (cr.width < 12 || cr.height < 12) continue;
+      if (cr.top < rect.top - 4 || cr.top > rect.top + rect.height * 0.5) continue;
+      if (cr.left < rect.left + rect.width * 0.5 || cr.right > rect.right + 8) continue;
+      found = true;
+      minLeft = Math.min(minLeft, cr.left);
+      maxRight = Math.max(maxRight, cr.right);
+      maxBottom = Math.max(maxBottom, cr.bottom);
+    }
+    if (found) return { left: minLeft, right: maxRight, bottom: maxBottom };
+
+    // Only fall back on static thumbnails if a visible hover-overlay container with buttons exists
+    if (match.kind === "yt-thumb" && !match.el.closest("ytd-playlist-thumbnail")) {
+      const host = root.querySelector("#hover-overlays, yt-thumbnail-hover-overlay-toggle-actions-view-model");
+      if (host && host.childElementCount > 0 && isVisibleElement(host)) {
+        const hr = host.getBoundingClientRect();
+        if (hr.width >= 16 && hr.height >= 16 && hr.left >= rect.left + rect.width * 0.5) {
+          return { left: hr.left, right: hr.right, bottom: hr.bottom };
+        }
+      }
+    }
+    return null;
+  }
+
+  function positionThumbButton() {
+    const btn = document.getElementById("mpv-thumb-btn");
+    const match = activeThumbMatch;
+    if (!btn || !match || btn.style.display === "none") return;
+
+    const anchorEl = match.mediaEl && document.contains(match.mediaEl) ? match.mediaEl : match.el;
+    if (!anchorEl?.isConnected) return hideThumbButton();
+    const rect = anchorEl.getBoundingClientRect();
+    if (rect.width < 110 || rect.height < 60 || rect.bottom <= 0 ||
+        rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) return hideThumbButton();
+
+    const isCompact = rect.width < 200 || rect.height < 115;
+    btn.classList.toggle("is-compact", isCompact);
+    btn.classList.toggle("is-large", (match.kind === "yt-thumb" || match.kind === "yt-preview") &&
+      rect.width >= 540 && rect.height >= 240);
+
+    const btnRect = btn.getBoundingClientRect();
+    const btnW = btnRect.width || (isCompact ? 60 : 72);
+    const btnH = btnRect.height || (isCompact ? 24 : 28);
+    const pad = isCompact ? 6 : 8;
+    const controls = getYouTubeTopRightControls(match, rect);
+
+    let top = rect.top + pad;
+    let left = rect.right - pad - btnW;
+
+    if (controls) {
+      const bottomReserve = match.kind === "yt-preview" ? 36 : 26;
+      const belowTop = controls.bottom + 6;
+      if (belowTop + btnH <= rect.bottom - bottomReserve) {
+        // Place below YouTube's native top-right buttons so hover labels can expand leftward freely
+        top = belowTop;
+        const rightEdge = Math.max(rect.right - 10, Math.min(rect.right - 4, controls.right));
+        left = rightEdge - btnW;
+      } else {
+        // Compact cards (e.g. 168x94 sidebar): step left of the native icons so bottom-right duration stays clear
+        top = rect.top + pad;
+        left = Math.max(rect.left + pad, controls.left - btnW - 6);
+      }
+    }
+
+    top = Math.max(6, Math.min(top, window.innerHeight - btnH - 6));
+    left = Math.max(6, Math.min(left, window.innerWidth - btnW - 6));
+    btn.style.top = `${Math.round(top)}px`;
+    btn.style.left = `${Math.floor(left)}px`;
   }
 
   function showThumbButtonFor(match) {
     const btn = ensureThumbButton();
     if (!btn) return;
     clearTimeout(thumbHideTimer);
+    clearThumbSettleTimers();
     activeThumbEl = match.el;
     activeThumbUrl = match.url;
-
-    const top = Math.max(6, Math.min(match.rect.top + 8, window.innerHeight - 34));
-    const left = Math.max(6, Math.min(match.rect.left + 8, window.innerWidth - 90));
-    btn.style.top = `${Math.round(top)}px`;
-    btn.style.left = `${Math.round(left)}px`;
+    activeThumbMatch = match;
     btn.style.display = "inline-flex";
+    positionThumbButton();
+    if (match.kind.startsWith("yt-")) {
+      // Re-measure briefly in case YouTube mounts Mute/CC or Watch Later asynchronously after hover
+      for (const delay of [150, 400, 900]) {
+        thumbSettleTimers.push(setTimeout(() => {
+          if (activeThumbMatch === match && !btn.matches(":hover")) positionThumbButton();
+        }, delay));
+      }
+    }
   }
 
   function isPointInRect(x, y, rect, pad = 6) {
@@ -1046,6 +1217,19 @@
       const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
       hoveredLink = a && /^https?:\/\//i.test(a.href) ? a.href : null;
 
+      const playerBtn = document.getElementById("mpv-forwarder-btn");
+      if (playerBtn && activePlayerAnchor && playerBtn.style.display !== "none" && !playerBtn.classList.contains("is-offscreen")) {
+        const onPill = Boolean(e.target && e.target.closest?.("#mpv-forwarder-btn"));
+        const onPlayer = onPill || Boolean(e.target && activePlayerAnchor.contains(e.target));
+        if (onPill) {
+          revealPlayerPill(0);
+        } else if (onPlayer) {
+          revealPlayerPill(PLAYER_IDLE_HIDE_MS);
+        } else if (playerBtn.classList.contains("is-revealed")) {
+          schedulePlayerPillHide(PLAYER_LEAVE_HIDE_MS);
+        }
+      }
+
       if (isThumbSupportedHost(window.location.hostname)) {
         if (e.target && e.target.closest && e.target.closest("#mpv-thumb-btn")) {
           clearTimeout(thumbHideTimer);
@@ -1055,16 +1239,25 @@
         if (isYouTubeHost(window.location.hostname)) {
           // Keep button visible when YouTube mounts its floating hover preview overlay
           const preview = e.target && e.target.closest
-            ? e.target.closest("ytd-video-preview, #video-preview, #inline-preview-player")
+            ? (e.target.closest("ytd-video-preview, #video-preview") || e.target.closest("#inline-preview-player"))
             : null;
           if (preview) {
             clearTimeout(thumbHideTimer);
             const previewLink = preview.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
             const url = (previewLink && previewLink.href) || activeThumbUrl;
             if (url) {
-              const r = preview.getBoundingClientRect();
+              const mediaEl = preview.querySelector("#inline-preview-player, #player-container, ytd-player, video");
+              const mediaRect = mediaEl ? mediaEl.getBoundingClientRect() : null;
+              const useMedia = mediaRect && mediaRect.width >= 110 && mediaRect.height >= 60;
+              const r = useMedia ? mediaRect : preview.getBoundingClientRect();
               if (r.width >= 110 && r.height >= 60) {
-                showThumbButtonFor({ el: preview, url, rect: r });
+                showThumbButtonFor({
+                  el: preview,
+                  mediaEl: useMedia ? mediaEl : preview,
+                  url,
+                  rect: r,
+                  kind: "yt-preview",
+                });
               }
             }
             return;
@@ -1078,6 +1271,7 @@
           const r = activeThumbEl.getBoundingClientRect();
           if (isPointInRect(e.clientX, e.clientY, r, 6)) {
             clearTimeout(thumbHideTimer);
+            positionThumbButton();
           } else if (!activeThumbEl.contains(e.target)) {
             scheduleHideThumbButton();
           }
@@ -1086,6 +1280,30 @@
     },
     true
   );
+
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      const playerBtn = document.getElementById("mpv-forwarder-btn");
+      if (!playerBtn || !activePlayerAnchor || playerBtn.style.display === "none" || playerBtn.classList.contains("is-offscreen")) return;
+      if (e.target && e.target.closest?.("#mpv-forwarder-btn")) {
+        revealPlayerPill(0);
+        return;
+      }
+      if (e.target && activePlayerAnchor.contains(e.target)) {
+        const now = Date.now();
+        if (!playerBtn.classList.contains("is-revealed") || now - lastPlayerMoveAt >= 120) {
+          lastPlayerMoveAt = now;
+          revealPlayerPill(PLAYER_IDLE_HIDE_MS);
+        }
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  document.addEventListener("mouseleave", () => {
+    schedulePlayerPillHide(PLAYER_LEAVE_HIDE_MS);
+  });
 
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
@@ -1137,44 +1355,95 @@
     return false;
   }
 
+  function shouldShowFloatingButton() {
+    const useSniffed = Boolean(detectedStream && !isNativeExtractorHost(window.location.hostname));
+    return isSupportedNativePage() || useSniffed || btnState === "detecting";
+  }
+
   function findPlayerAnchor() {
     if (sourceIframeEl && document.contains(sourceIframeEl)) {
       const r = sourceIframeEl.getBoundingClientRect();
       if (r.width >= 200 && r.height >= 120) return sourceIframeEl;
     }
 
-    const nativeEl = document.querySelector("ytd-reel-video-renderer[is-active] #movie_player") ||
-      document.querySelector('#movie_player, .video-player__container, .video-player, [data-a-target="video-player"]');
-    if (nativeEl) {
-      const r = nativeEl.getBoundingClientRect();
-      if (r.width >= 200 && r.height >= 120) return nativeEl;
+    const nativeSelectors = [
+      "ytd-reel-video-renderer[is-active] #shorts-player",
+      "ytd-reel-video-renderer[is-active] #movie_player",
+      "#shorts-player",
+      "#movie_player",
+      ".video-player__container",
+      ".video-player",
+      '[data-a-target="video-player"]',
+      '[class*="playerPlaceholder"]',
+      "shreddit-player",
+      "shreddit-player-2",
+      '[data-testid="videoPlayer"]',
+    ];
+    for (const sel of nativeSelectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 200 && r.height >= 120) return el;
     }
 
-    let best = null;
-    let bestArea = 0;
+    let bestVisible = null;
+    let bestVisibleArea = 0;
+    let bestAny = null;
+    let bestAnyArea = 0;
     for (const el of document.querySelectorAll("video, iframe")) {
       const r = el.getBoundingClientRect();
       if (r.width < 240 || r.height < 140) continue;
-      if (r.bottom < 0 || r.top > window.innerHeight) continue;
       const area = r.width * r.height;
-      if (area > bestArea) {
-        bestArea = area;
-        best = el;
+      if (area > bestAnyArea) {
+        bestAnyArea = area;
+        bestAny = el;
+      }
+      const visW = Math.max(0, Math.min(r.right, window.innerWidth) - Math.max(r.left, 0));
+      const visH = Math.max(0, Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0));
+      const visArea = visW * visH;
+      if (visArea > bestVisibleArea) {
+        bestVisibleArea = visArea;
+        bestVisible = el;
       }
     }
-    return best;
+    return bestVisible || bestAny;
   }
 
-  function setButtonNodes(btn, iconClass, labelText) {
+  function getStickyHeaderBottom() {
+    const host = window.location.hostname;
+    let sel = "";
+    if (isYouTubeHost(host)) sel = "#masthead-container, ytd-masthead";
+    else if (isTwitchHost(host)) sel = 'nav.top-nav, [data-a-target="top-nav-container"]';
+    else if (isKickHost(host)) sel = "header, nav";
+    if (!sel) return 0;
+    const el = document.querySelector(sel);
+    if (!el) return 0;
+    const r = el.getBoundingClientRect();
+    const pos = getComputedStyle(el).position;
+    if ((pos === "fixed" || pos === "sticky") && r.top <= 4 && r.bottom > 0 && r.bottom <= 120) {
+      return r.bottom;
+    }
+    return 0;
+  }
+
+  function setButtonNodes(btn, iconClass, labelText, iconText = "", badgeText = "") {
     const nodes = [];
     if (iconClass) {
       const icon = document.createElement("span");
       icon.className = iconClass;
+      icon.setAttribute("aria-hidden", "true");
+      if (iconText) icon.textContent = iconText;
       nodes.push(icon);
     }
     const label = document.createElement("span");
     label.textContent = labelText;
     nodes.push(label);
+    if (badgeText) {
+      const badge = document.createElement("span");
+      badge.className = "mpv-kind";
+      badge.textContent = badgeText;
+      nodes.push(badge);
+    }
     btn.replaceChildren(...nodes);
   }
 
@@ -1189,17 +1458,16 @@
     btn.classList.toggle("is-error", btnState === "error");
 
     if (btnState === "detecting") {
-      setButtonNodes(btn, "mpv-spin", "Detecting stream...");
+      setButtonNodes(btn, "mpv-spin", "Detecting...");
       btn.title = "New server loaded — click Play inside the player so the stream URL is captured";
     } else if (btnState === "launching") {
-      setButtonNodes(btn, "mpv-spin", "Launching mpv...");
+      setButtonNodes(btn, "mpv-spin", "Launching...");
     } else if (btnState === "sent") {
       setButtonNodes(btn, null, "✓ Launched");
     } else if (btnState === "error") {
       setButtonNodes(btn, null, "✗ Launch failed");
     } else {
-      const suffix = useSniffed ? ` (${detectedStream.kind})` : "";
-      setButtonNodes(btn, "mpv-dot", `▶ mpv${suffix}`);
+      setButtonNodes(btn, "mpv-play", "mpv", "▶", useSniffed ? detectedStream.kind : "");
       btn.removeAttribute("title");
       btn.setAttribute("aria-label", useSniffed ? "Play detected " + detectedStream.kind + " in mpv" : "Play in mpv");
     }
@@ -1217,48 +1485,97 @@
     btn.style.left = left;
   }
 
+  function shortsRailPosition(anchor, rect, width, height) {
+    if (!isYouTubeHost(location.hostname) || !location.pathname.startsWith("/shorts/")) return null;
+    const reel = anchor.closest("ytd-reel-video-renderer") ||
+      document.querySelector("ytd-reel-video-renderer[is-active]");
+    const like = reel?.querySelector("#like-button button, like-button-view-model button, #actions button");
+    if (!like) return null;
+    const r = like.getBoundingClientRect();
+    const left = r.left + (r.width - width) / 2;
+    const top = r.top - height - 20;
+    // Only use the external action column. Narrow layouts put Like over the video.
+    if (r.width < 24 || left < rect.right || left + width > innerWidth - 4 ||
+        top < Math.max(0, rect.top) + 60 || r.top > Math.min(innerHeight, rect.bottom)) return null;
+    return { left, top };
+  }
+
   function positionButton() {
     const btn = document.getElementById("mpv-forwarder-btn");
     if (!btn || btn.style.display === "none") return;
 
     const anchor = findPlayerAnchor();
+    setObservedPlayer(anchor);
     if (!anchor) {
+      btn.classList.remove("is-offscreen", "is-large", "is-rail");
+      btn.classList.add("is-docked");
+      btn.tabIndex = 0;
       applyButtonPosition(btn, "", "", "18px", "18px");
+      syncToastOffset(true);
       return;
     }
 
+    btn.classList.remove("is-docked");
+    syncToastOffset(false);
+
     const rect = anchor.getBoundingClientRect();
+    btn.classList.toggle("is-large", isYouTubeHost(location.hostname) && rect.width >= 960 && rect.height >= 480);
+    const headerFloor = getStickyHeaderBottom();
+    const visTop = Math.max(rect.top, headerFloor);
+    const visBottom = Math.min(rect.bottom, window.innerHeight);
+    const visLeft = Math.max(rect.left, 0);
+    const visRight = Math.min(rect.right, window.innerWidth);
+
     const btnRect = btn.getBoundingClientRect();
-    const btnW = btnRect.width || 110;
+    const btnW = btnRect.width || 76;
     const btnH = btnRect.height || 30;
-    const margin = 8;
+    const pad = 12;
 
-    let top = rect.bottom + 6;
-    if (top + btnH + margin > window.innerHeight) {
-      top = rect.top - btnH - 6;
+    if (visBottom - visTop < btnH + pad * 2 || visRight - visLeft < btnW + pad * 2) {
+      btn.classList.add("is-offscreen");
+      btn.classList.remove("is-revealed");
+      clearTimeout(playerIdleTimer);
+      btn.tabIndex = -1;
+      if (guideOwner === btn) hideGuide();
+      return;
     }
-    if (top < margin) {
-      top = Math.min(rect.bottom - btnH - 12, window.innerHeight - btnH - margin);
-    }
 
-    let left = rect.right - btnW;
-    left = Math.max(margin, Math.min(left, window.innerWidth - btnW - margin));
+    btn.classList.remove("is-offscreen");
+    btn.tabIndex = 0;
 
-    applyButtonPosition(btn, `${Math.round(top)}px`, `${Math.round(left)}px`, "auto", "auto");
+    // Position on the right edge just above Firefox's PiP button (~65-68% down),
+    // keeping it within easy eye/mouse reach while clearing top chrome, PiP, subtitles, and bottom controls.
+    const preferredTop = rect.top + rect.height * 0.65 - btnH - 18;
+    const bottomGuard = rect.bottom <= window.innerHeight + 8 ? 64 : pad;
+    const maxTop = Math.max(visTop + pad, visBottom - btnH - bottomGuard);
+    const top = Math.max(visTop + pad, Math.min(preferredTop, maxTop));
+    const left = Math.max(visLeft + pad, Math.min(rect.right - pad - btnW, visRight - btnW - pad));
+
+    const rail = shortsRailPosition(anchor, rect, btnW, btnH);
+    btn.classList.toggle("is-rail", Boolean(rail));
+    applyButtonPosition(btn, `${Math.round(rail?.top ?? top)}px`, `${Math.round(rail?.left ?? left)}px`, "auto", "auto");
   }
 
   function ensureFloatingButton() {
     if (!document.body) return;
     let btn = document.getElementById("mpv-forwarder-btn");
-    const useSniffed = Boolean(detectedStream && !isNativeExtractorHost(window.location.hostname));
-    const shouldShow = isSupportedNativePage() || useSniffed || btnState === "detecting";
+    const shouldShow = shouldShowFloatingButton();
 
     if (shouldShow) {
+      let created = false;
       if (!btn) {
+        created = true;
         btn = document.createElement("button");
         btn.id = "mpv-forwarder-btn";
         onPillHover(btn, () => location.href);
         btn.type = "button";
+        btn.addEventListener("mouseenter", () => revealPlayerPill(0));
+        btn.addEventListener("mouseleave", (e) => {
+          const toPlayer = Boolean(activePlayerAnchor && e.relatedTarget && activePlayerAnchor.contains(e.relatedTarget));
+          schedulePlayerPillHide(toPlayer ? PLAYER_IDLE_HIDE_MS : PLAYER_LEAVE_HIDE_MS);
+        });
+        btn.addEventListener("focus", () => revealPlayerPill(0));
+        btn.addEventListener("blur", () => schedulePlayerPillHide(PLAYER_LEAVE_HIDE_MS));
         bindPlayback(btn, () => (!isNativeExtractorHost(location.hostname) && detectedStream) || location.href,
           (target, options) => {
             if (btnState === "detecting") {
@@ -1269,11 +1586,21 @@
           });
         document.body.appendChild(btn);
       }
+      const wasHidden = btn.style.display === "none";
       btn.style.display = "inline-flex";
       renderButtonContent();
       positionButton();
+      if (created || wasHidden || btnState !== "idle") {
+        revealPlayerPill(btnState === "idle" ? PLAYER_IDLE_HIDE_MS : 0);
+      } else {
+        schedulePlayerPillHide(PLAYER_IDLE_HIDE_MS);
+      }
     } else if (btn) {
+      clearTimeout(playerIdleTimer);
       btn.style.display = "none";
+      btn.classList.remove("is-offscreen", "is-docked", "is-revealed");
+      setObservedPlayer(null);
+      syncToastOffset(false);
     }
   }
 
@@ -1283,7 +1610,7 @@
         position: fixed; z-index: 2147483647; pointer-events: none; user-select: none;
         box-sizing: border-box; max-width: calc(100vw - 16px); padding: 7px;
         background: #161922; border: 1px solid #3e4657; border-radius: 13px;
-        box-shadow: 0 6px 24px #0006; color: #f2f5fb; font: 500 13px/1.35 system-ui;
+        box-shadow: 0 6px 24px #0006; color: #f2f5fb; font: 500 14px/1.35 system-ui;
         text-align: left; direction: ltr;
       }
       #mpv-guide:not(.dragging) { display: grid; grid-template-columns: auto auto auto; }
@@ -1292,11 +1619,11 @@
         min-height: 29px; padding: 0 9px; border-radius: 7px;
       }
       #mpv-guide > div:first-child {
-        font-size: 10px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #a6afc1;
+        font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: #a6afc1;
       }
       #mpv-guide span:nth-child(2) { margin-left: 22px; }
       #mpv-guide span:nth-child(3) { margin-left: 17px; text-align: center; }
-      #mpv-guide [data-action] span:nth-child(2) { color: #bfcbdf; font-size: 12px; }
+      #mpv-guide [data-action] span:nth-child(2) { color: #bfcbdf; font-size: 13px; }
       #mpv-guide [data-action] span:nth-child(3) { color: #85e8cf; font-size: 17px; font-weight: 600; }
       #mpv-guide .active { background: #2c3946; }
       #mpv-guide.dragging { padding: 8px 13px; color: #85e8cf; white-space: pre; }
@@ -1316,86 +1643,129 @@
       #mpv-options button:is(:hover,:focus-visible), #mpv-selection button:is(:hover,:focus-visible) { background: #343c51; }
       #mpv-selection button:first-of-type { background: #a9cafe; color: #14171f; }
 
-      #mpv-forwarder-btn {
+      #mpv-forwarder-btn,
+      #mpv-thumb-btn {
         position: fixed;
+        box-sizing: border-box;
+        align-items: center;
+        justify-content: center;
+        min-inline-size: 24px;
+        border: 1px solid rgba(192, 132, 252, 0.55);
+        border-radius: 999px;
+        background: rgba(24, 16, 38, 0.88);
+        color: #faf5ff;
+        font: 600 12px/1 system-ui, -apple-system, sans-serif;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+        cursor: pointer;
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+        backdrop-filter: blur(6px);
+        transition: opacity 140ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out;
+      }
+      #mpv-forwarder-btn {
         z-index: 2147483646;
         display: inline-flex;
-        align-items: center;
         gap: 6px;
-        padding: 6px 12px;
-        border: 1px solid rgba(255,255,255,0.2);
-        border-radius: 999px;
-        background: rgba(20, 20, 26, 0.9);
-        color: #f4f4f5;
-        font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
-        cursor: pointer;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.4);
-        backdrop-filter: blur(6px);
-        opacity: 0.88;
-        transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+        min-block-size: 30px;
+        padding: 5px 12px;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 200ms ease-out, background-color 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out;
       }
-      #mpv-forwarder-btn:hover {
+      #mpv-forwarder-btn:is(:hover, :focus-visible, .is-revealed, .is-docked, .is-detecting, .is-launching, .is-sent, .is-error) {
         opacity: 1;
-        border-color: rgba(168, 85, 247, 0.75);
+        pointer-events: auto;
+      }
+      #mpv-forwarder-btn.is-offscreen {
+        opacity: 0 !important;
+        visibility: hidden;
+        pointer-events: none !important;
+      }
+      #mpv-thumb-btn {
+        z-index: 2147483645;
+        display: none;
+        gap: 5px;
+        min-block-size: 28px;
+        padding: 4px 10px;
+      }
+      #mpv-thumb-btn.is-large, #mpv-forwarder-btn.is-large {
+        min-inline-size: 70px;
+        min-block-size: 32px;
+        font-size: 14px;
+        gap: 6px;
+      }
+      #mpv-forwarder-btn.is-large { min-inline-size: 78px; min-block-size: 36px; }
+      #mpv-forwarder-btn.is-rail { opacity: 1; pointer-events: auto; }
+      #mpv-thumb-btn.is-large .mpv-play, #mpv-forwarder-btn.is-large .mpv-play { font-size: 12px; }
+      #mpv-thumb-btn.is-compact {
+        font-weight: 700;
+        gap: 4px;
+        min-block-size: 24px;
+        padding: 3px 8px;
+        font-size: 11px;
+      }
+      #mpv-forwarder-btn:hover,
+      #mpv-thumb-btn:hover {
+        background: rgba(107, 33, 168, 0.95);
+        border-color: rgba(233, 213, 255, 0.92);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+      }
+      #mpv-forwarder-btn:active,
+      #mpv-thumb-btn:active {
+        background: rgba(88, 28, 135, 0.98);
+        border-color: #f3e8ff;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+      }
+      #mpv-forwarder-btn:focus-visible,
+      #mpv-thumb-btn:focus-visible {
+        outline: 2px solid #e9d5ff;
+        outline-offset: 2px;
       }
       #mpv-forwarder-btn.is-detecting {
-        background: rgba(161, 98, 7, 0.92);
-        border-color: rgba(253, 224, 71, 0.75);
-        opacity: 1;
+        background: rgba(146, 64, 14, 0.95);
+        border-color: rgba(253, 224, 71, 0.85);
       }
       #mpv-forwarder-btn.is-launching,
       #mpv-thumb-btn.is-launching {
-        background: rgba(88, 28, 135, 0.94);
-        border-color: rgba(192, 132, 252, 0.85);
-        opacity: 1;
+        background: rgba(107, 33, 168, 0.96);
+        border-color: rgba(216, 180, 254, 0.9);
       }
       #mpv-forwarder-btn.is-sent,
       #mpv-thumb-btn.is-sent {
-        background: rgba(21, 128, 61, 0.94);
-        border-color: rgba(134, 239, 172, 0.8);
-        opacity: 1;
+        background: rgba(21, 128, 61, 0.95);
+        border-color: rgba(134, 239, 172, 0.85);
       }
       #mpv-forwarder-btn.is-error,
       #mpv-thumb-btn.is-error {
-        background: rgba(185, 28, 28, 0.94);
-        border-color: rgba(252, 165, 165, 0.8);
-        opacity: 1;
+        background: rgba(185, 28, 28, 0.95);
+        border-color: rgba(252, 165, 165, 0.85);
       }
-      #mpv-thumb-btn {
-        position: fixed;
-        z-index: 2147483645;
-        display: none;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 9px;
-        border: 1px solid rgba(255,255,255,0.22);
-        border-radius: 6px;
-        background: rgba(18, 18, 24, 0.88);
-        color: #f4f4f5;
-        font: 600 11px/1.2 system-ui, -apple-system, sans-serif;
-        cursor: pointer;
-        box-shadow: 0 3px 10px rgba(0,0,0,0.45);
-        backdrop-filter: blur(4px);
-        transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
-      }
-      #mpv-thumb-btn:hover {
-        background: rgba(88, 28, 135, 0.92);
-        border-color: rgba(192, 132, 252, 0.85);
-        transform: scale(1.03);
-      }
-      #mpv-forwarder-btn .mpv-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #22c55e;
-        box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+      #mpv-forwarder-btn .mpv-play,
+      #mpv-thumb-btn .mpv-play {
+        color: #d8b4fe;
+        font-size: 10px;
+        line-height: 1;
         flex-shrink: 0;
+      }
+      #mpv-forwarder-btn:hover .mpv-play,
+      #mpv-thumb-btn:hover .mpv-play {
+        color: #ffffff;
+      }
+      #mpv-forwarder-btn .mpv-kind {
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: rgba(192, 132, 252, 0.22);
+        color: #f3e8ff;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        line-height: 1.2;
       }
       #mpv-forwarder-btn .mpv-spin,
       #mpv-thumb-btn .mpv-spin {
         width: 10px;
         height: 10px;
-        border: 2px solid rgba(255,255,255,0.3);
+        border: 2px solid rgba(255, 255, 255, 0.3);
         border-top-color: #fff;
         border-radius: 50%;
         animation: mpvSpin 0.7s linear infinite;
@@ -1403,6 +1773,27 @@
       }
       @keyframes mpvSpin {
         to { transform: rotate(360deg); }
+      }
+      @media (hover: none) {
+        #mpv-forwarder-btn:not(.is-offscreen) { opacity: 1; pointer-events: auto; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #mpv-forwarder-btn, #mpv-thumb-btn, #mpv-forwarder-toast { transition: none; }
+        #mpv-forwarder-btn .mpv-spin, #mpv-thumb-btn .mpv-spin { animation-duration: 1.8s; }
+      }
+      @media (forced-colors: active) {
+        #mpv-forwarder-btn, #mpv-thumb-btn {
+          background: ButtonFace;
+          color: ButtonText;
+          border: 1px solid ButtonText;
+          box-shadow: none;
+        }
+        #mpv-forwarder-btn .mpv-play, #mpv-thumb-btn .mpv-play, #mpv-forwarder-btn .mpv-kind {
+          color: ButtonText;
+        }
+        #mpv-forwarder-btn:focus-visible, #mpv-thumb-btn:focus-visible {
+          outline: 2px solid Highlight;
+        }
       }
       #mpv-forwarder-toast {
         position: fixed;
@@ -1418,10 +1809,13 @@
         box-shadow: 0 4px 16px rgba(0,0,0,0.4);
         opacity: 0;
         pointer-events: none;
-        transition: opacity 0.18s ease;
+        transition: opacity 0.18s ease, bottom 0.15s ease;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      #mpv-forwarder-toast.has-docked-pill {
+        bottom: 58px;
       }
       #mpv-forwarder-toast.is-error {
         background: rgba(153, 27, 27, 0.95);
@@ -1434,6 +1828,8 @@
 
   window.addEventListener("scroll", () => { positionButton(); hideThumbButton(); }, { passive: true });
   window.addEventListener("resize", () => { positionButton(); hideThumbButton(); }, { passive: true });
+  window.addEventListener("yt-navigate-start", hideThumbButton);
+  window.addEventListener("popstate", hideThumbButton);
 
   let serverSwitchTimer = null;
   function scheduleServerSwitchCheck() {
@@ -1469,9 +1865,16 @@
       trackedPlayerSrc = "";
       btnState = "idle";
       ensureFloatingButton();
+      if (shouldShowFloatingButton()) revealPlayerPill(PLAYER_IDLE_HIDE_MS);
     } else if (!document.hidden) {
       checkPlayerServerSwitch();
-      positionButton();
+      const btn = document.getElementById("mpv-forwarder-btn");
+      const isShown = Boolean(btn && btn.style.display !== "none");
+      if (shouldShowFloatingButton() !== isShown) {
+        ensureFloatingButton();
+      } else {
+        positionButton();
+      }
     }
   }, 800);
 })();
