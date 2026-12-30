@@ -531,6 +531,24 @@
     return watchId(url) || page.pathname.match(/^\/shorts\/([\w-]{11})\/?$/)?.[1];
   }
 
+  function toggleSelection(target) {
+    const id = queueId(target);
+    if (!id) {
+      showToast("Select a video or clip instead of a live channel or captured stream", true);
+      return;
+    }
+    if (selected.has(id)) {
+      selected.delete(id);
+      showToast(`Deselected (${selected.size} selected)`);
+    } else if (selected.size < 50) {
+      selected.set(id, target);
+      showToast(`Selected (${selected.size} in batch)`);
+    } else {
+      showToast("Select up to 50 videos", true);
+    }
+    renderSelection();
+  }
+
   function closeMenu() {
     if (!menu) return;
     menu.remove();
@@ -591,13 +609,14 @@
     document.body.appendChild(tray);
   }
 
-  // The guide, menu and input handlers share the same bindings.
+  // The guide, menu, pill drag, and thumbnail/link drag-drop share the same VOZ vertical-first bindings.
   const shortcuts = [
-    { id: "play", label: "Play in mpv", click: "Click", arrow: "→" },
-    { id: "append", label: "Append to queue", click: "Shift + click", arrow: "←" },
-    { id: "audio", label: "Audio only", click: "Alt + click", arrow: "↑" },
+    { id: "play", label: "Play in mpv", click: "Click", arrow: "↑" },
+    { id: "append", label: "Append to queue", click: "Shift + click", arrow: "↓" },
+    { id: "audio", label: "Audio only", click: "Alt + click", arrow: "→" },
+    { id: "select", label: "Select video", click: "Menu", arrow: "←" },
     { id: "new", label: "Separate player", click: "Ctrl + click" },
-    { id: "options", label: "More options", click: "Right-click", arrow: "↓" },
+    { id: "options", label: "More options", click: "Right-click" },
   ];
   function clickAction(e) {
     return e.shiftKey ? "append" : e.ctrlKey ? "new" : e.altKey ? "audio" : "play";
@@ -639,12 +658,14 @@
     guide.id = "mpv-guide";
     guide.setAttribute("role", "tooltip");
     btn.setAttribute("aria-describedby", guide.id);
-    const canQueue = Boolean(queueId(target));
+    const id = queueId(target);
+    const canQueue = Boolean(id);
     for (const s of [{label:"Action", click:"Mouse", arrow:"Drag"}, ...shortcuts]) {
-      if (s.id === "append" && !canQueue) continue;
+      if ((s.id === "append" || s.id === "select") && !canQueue) continue;
       const row = document.createElement("div");
       if (s.id) row.dataset.action = s.id;
-      for (const value of [s.label, s.click, ...(gestures ? [s.arrow || "—"] : [])]) {
+      const label = s.id === "select" && selected.has(id) ? "Deselect video" : s.label;
+      for (const value of [label, s.click, ...(gestures ? [s.arrow || "—"] : [])]) {
         const cell = document.createElement("span");
         cell.textContent = value;
         row.appendChild(cell);
@@ -665,9 +686,13 @@
       guide.className = "dragging";
       document.body.appendChild(guide);
     }
-    const label = action.id === "append" && !queueId(target) ? "Queue unavailable" : action.label;
-    if (guide.dataset.action !== action.id) {
+    const id = queueId(target);
+    let label = action.label;
+    if (action.id === "append" && !id) label = "Queue unavailable";
+    else if (action.id === "select") label = !id ? "Select unavailable" : selected.has(id) ? "Deselect video" : "Select video";
+    if (guide.dataset.action !== action.id || guide.dataset.label !== label) {
       guide.dataset.action = action.id;
+      guide.dataset.label = label;
       guide.textContent = action.arrow + "  " + label + "   ·   Esc to cancel";
     }
     positionGuide(e.clientX + 14, e.clientY + 18, e.clientY - 12);
@@ -696,6 +721,10 @@
     function run(target, action, audio = false) {
       hideGuide();
       if (!target) return;
+      if (action === "select") {
+        toggleSelection(target);
+        return;
+      }
       if (action === "append" && !queueId(target)) {
         showToast("Queue supports YouTube videos and Shorts", true);
         return;
@@ -712,17 +741,12 @@
       menu.id = "mpv-options";
       menu.setAttribute("aria-label", "mpv playback options");
       for (const s of shortcuts) {
-        if (s.id === "options" || (s.id === "append" && !id)) continue;
+        if (s.id === "options" || s.id === "select" || (s.id === "append" && !id)) continue;
         const hint = s.click + (gestures && s.arrow ? "  ·  Drag " + s.arrow : "");
         option(menu, s.label, () => run(target, s.id), hint);
       }
       if (id) {
-        option(menu, selected.has(id) ? "Deselect video" : "Select video", () => {
-          if (selected.has(id)) selected.delete(id);
-          else if (selected.size < 50) selected.set(id, target);
-          else showToast("Select up to 50 videos", true);
-          renderSelection();
-        });
+        option(menu, selected.has(id) ? "Deselect video" : "Select video", () => toggleSelection(target), gestures ? "Drag ←" : "");
       }
       document.body.appendChild(menu);
       menu.style.left = Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
@@ -766,6 +790,251 @@
       if (suppress && e.detail) { suppress = false; return; }
       run(getTarget(), clickAction(e), e.altKey && !e.shiftKey);
     });
+  }
+
+  // 2b. VOZ-style direct drag-drop gesture on video thumbnails and supported media links
+  const TWITCH_RESERVED = new Set([
+    "directory", "following", "browse", "videos", "downloads", "jobs", "p", "u",
+    "settings", "subscriptions", "inventory", "wallet", "drops", "search",
+    "turbo", "login", "signup", "moderator", "popout", "messages", "friends",
+  ]);
+  const KICK_RESERVED = new Set([
+    "browse", "categories", "following", "search", "settings", "dashboard",
+    "terms-of-service", "privacy-policy", "community-guidelines", "dmca-policy",
+    "help", "about", "auth", "login", "register", "transactions", "subscriptions", "profile",
+  ]);
+
+  function isSupportedMediaUrl(rawUrl, linkEl = null) {
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return false;
+    if (classifyMedia(rawUrl)) return true;
+    let u;
+    try { u = new URL(rawUrl); } catch (_) { return false; }
+    const h = u.hostname;
+    const p = u.pathname;
+    if (isYouTubeHost(h)) {
+      return Boolean(watchId(rawUrl)) || /^\/shorts\/[\w-]{11}(?:\/|$)/.test(p) || /^\/live\/[\w-]{11}(?:\/|$)/.test(p);
+    }
+    if (/^(?:www\.)?youtu\.be$/i.test(h)) return /^\/[\w-]{11}(?:\/|$)/.test(p);
+    if (isTwitchHost(h)) {
+      const segs = p.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (segs.length === 0) return false;
+      if (segs[0] === "videos" && /^\d+$/.test(segs[1] || "")) return true;
+      if (segs[1] === "clip" || h.startsWith("clips.")) return true;
+      return segs.length === 1 && !TWITCH_RESERVED.has(segs[0].toLowerCase());
+    }
+    if (isKickHost(h)) {
+      const segs = p.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+      if (segs.length === 0) return false;
+      if (KICK_RESERVED.has(segs[0].toLowerCase())) return false;
+      return segs.length === 1 || segs[1] === "videos" || segs[1] === "clips";
+    }
+    if (/(?:^|\.)v\.redd\.it$/i.test(h)) return true;
+    if (/(?:^|\.)reddit\.com$/i.test(h) && p.includes("/comments/")) {
+      if (!/(?:^|\.)reddit\.com$/i.test(location.hostname)) return true;
+      return Boolean(
+        linkEl && (
+          linkEl.querySelector("video") ||
+          linkEl.closest('[data-domain="v.redd.it"], shreddit-post[post-type="video"]')
+        )
+      );
+    }
+    if (/(?:^|\.)(?:x|twitter)\.com$/i.test(h) && p.includes("/status/")) {
+      if (!/(?:^|\.)(?:x|twitter)\.com$/i.test(location.hostname)) return true;
+      const card = linkEl && linkEl.closest('article, [role="listitem"], [data-testid="tweet"]');
+      return Boolean(card && card.querySelector('video, [data-testid="videoPlayer"], [aria-label="Video"]'));
+    }
+    return false;
+  }
+
+  function resolveDraggableMediaUrl(rawTarget) {
+    const el = rawTarget && rawTarget.nodeType === 1 ? rawTarget : rawTarget?.parentElement;
+    if (!el || !el.closest) return null;
+    if (el.closest('#mpv-forwarder-btn, #mpv-thumb-btn, #mpv-options, #mpv-selection, #mpv-guide, input, textarea, [contenteditable="true"]')) {
+      return null;
+    }
+    if (el.closest('#movie_player, #shorts-player, .video-player, [data-a-target="video-player"], #video-holder')) {
+      return null;
+    }
+    if (isYouTubeHost(window.location.hostname)) {
+      const preview = el.closest("ytd-video-preview, #video-preview") || el.closest("#inline-preview-player");
+      if (preview) {
+        if (el.closest("button, .ytp-progress-bar, .ytp-progress-bar-container, .ytInlinePlayerControlsTopRightControls")) {
+          return null;
+        }
+        const previewLink = preview.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
+        const url = (previewLink && previewLink.href) || activeThumbUrl;
+        return isSupportedMediaUrl(url, previewLink) ? url : null;
+      }
+    }
+    const link = el.closest("a[href]");
+    if (!link) return null;
+    return isSupportedMediaUrl(link.href, link) ? link.href : null;
+  }
+
+  function executeLinkDragAction(url, actionId) {
+    if (!url) return;
+    if (actionId === "select") {
+      toggleSelection(url);
+      return;
+    }
+    if (actionId === "append" && !queueId(url)) {
+      showToast("Queue supports YouTube videos and Shorts", true);
+      return;
+    }
+    sendToMpv(url, {
+      action: actionId === "audio" ? "play" : actionId,
+      quality: actionId === "audio" ? "audio" : undefined,
+      fromThumb: true,
+    });
+  }
+
+  let linkDrag = null;
+  let inlinePreviewDrag = null;
+  let suppressPreviewClickUntil = 0;
+
+  function clearLinkDrag() {
+    linkDrag = null;
+    hideGuide();
+  }
+
+  function isDropInputTarget(target) {
+    const el = target && target.nodeType === 1 ? target : target?.parentElement;
+    if (!el) return false;
+    const tag = el.tagName || "";
+    return tag === "INPUT" || tag === "TEXTAREA" || Boolean(el.isContentEditable);
+  }
+
+  document.addEventListener("dragstart", (e) => {
+    if (!gestures || e.altKey || e.ctrlKey || e.shiftKey) return;
+    const raw = e.target;
+    const el = raw && raw.nodeType === 1 ? raw : raw?.parentElement;
+    if (!el) return;
+    // Preserve dragging highlighted text selections
+    const sel = window.getSelection?.();
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      const draggedSelected = typeof sel.containsNode === "function"
+        ? sel.containsNode(raw, true)
+        : raw?.nodeType === 3;
+      if (draggedSelected) return;
+    }
+    const url = resolveDraggableMediaUrl(el);
+    if (!url) return;
+    inlinePreviewDrag = null;
+    hideGuide();
+    closeMenu();
+    hideThumbButton();
+    linkDrag = { x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, url };
+    cancelDrag = () => { clearLinkDrag(); cancelDrag = null; };
+    if (e.dataTransfer) {
+      try { e.dataTransfer.effectAllowed = "all"; } catch (_) {}
+    }
+  }, true);
+
+  document.addEventListener("dragover", (e) => {
+    if (!linkDrag) return;
+    if (isDropInputTarget(e.target)) {
+      hideGuide();
+      return;
+    }
+    e.preventDefault();
+    if (e.dataTransfer) {
+      try { e.dataTransfer.dropEffect = "link"; } catch (_) {}
+    }
+    if (e.clientX || e.clientY) {
+      linkDrag.lastX = e.clientX;
+      linkDrag.lastY = e.clientY;
+    }
+    const pos = (e.clientX || e.clientY) ? e : { clientX: linkDrag.lastX, clientY: linkDrag.lastY };
+    previewDrag(dragAction(linkDrag, pos), pos, linkDrag.url);
+  }, true);
+
+  document.addEventListener("drop", (e) => {
+    if (!linkDrag) return;
+    if (isDropInputTarget(e.target)) {
+      clearLinkDrag();
+      cancelDrag = null;
+      return;
+    }
+    const drag = linkDrag;
+    const pos = (e.clientX || e.clientY) ? e : { clientX: drag.lastX, clientY: drag.lastY };
+    const action = dragAction(drag, pos);
+    clearLinkDrag();
+    cancelDrag = null;
+    e.preventDefault();
+    e.stopPropagation();
+    if (action) executeLinkDragAction(drag.url, action.id);
+  }, true);
+
+  document.addEventListener("dragend", () => {
+    if (!linkDrag) return;
+    clearLinkDrag();
+    cancelDrag = null;
+  }, true);
+
+  // Fallback for YouTube inline hover preview video surface where native dragstart may not fire
+  if (isYouTubeHost(window.location.hostname)) {
+    let suppressClickTimer = null;
+
+    document.addEventListener("pointerdown", (e) => {
+      if (!gestures || e.button !== 0 || e.pointerType !== "mouse" || e.altKey || e.ctrlKey || e.shiftKey) return;
+      const el = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
+      if (!el || el.closest("#mpv-thumb-btn, #mpv-forwarder-btn, #mpv-options, #mpv-selection, button, [role='button'], .ytp-progress-bar, .ytp-progress-bar-container, .ytInlinePlayerControlsTopRightControls")) {
+        return;
+      }
+      const preview = el.closest("ytd-video-preview, #video-preview") || el.closest("#inline-preview-player");
+      if (!preview) return;
+      if (!el.closest("#inline-preview-player, #player-container, ytd-player, video")) return;
+      const url = resolveDraggableMediaUrl(preview);
+      if (!url) return;
+      inlinePreviewDrag = { x: e.clientX, y: e.clientY, url, moved: false };
+      cancelDrag = () => { hideGuide(); inlinePreviewDrag = null; cancelDrag = null; };
+    }, true);
+
+    document.addEventListener("pointermove", (e) => {
+      if (!inlinePreviewDrag) return;
+      if (linkDrag) {
+        inlinePreviewDrag = null;
+        return;
+      }
+      const action = dragAction(inlinePreviewDrag, e);
+      if (action) {
+        inlinePreviewDrag.moved = true;
+        hideThumbButton();
+        window.getSelection?.()?.removeAllRanges();
+      }
+      previewDrag(action, e, inlinePreviewDrag.url);
+    }, true);
+
+    document.addEventListener("pointercancel", () => {
+      if (!inlinePreviewDrag) return;
+      inlinePreviewDrag = null;
+      cancelDrag = null;
+      hideGuide();
+    }, true);
+
+    document.addEventListener("pointerup", (e) => {
+      if (!inlinePreviewDrag || e.button !== 0) return;
+      const drag = inlinePreviewDrag;
+      inlinePreviewDrag = null;
+      cancelDrag = null;
+      const action = dragAction(drag, e);
+      hideGuide();
+      if (!action) return;
+      if (drag.moved) window.getSelection?.()?.removeAllRanges();
+      suppressPreviewClickUntil = Date.now() + 120;
+      clearTimeout(suppressClickTimer);
+      suppressClickTimer = setTimeout(() => { suppressPreviewClickUntil = 0; }, 120);
+      executeLinkDragAction(drag.url, action.id);
+    }, true);
+
+    document.addEventListener("click", (e) => {
+      if (Date.now() < suppressPreviewClickUntil) {
+        suppressPreviewClickUntil = 0;
+        clearTimeout(suppressClickTimer);
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
   }
 
   function sendCurrentPlayer() {
@@ -1011,17 +1280,6 @@
     clearTimeout(thumbHideTimer);
     thumbHideTimer = setTimeout(() => hideThumbButton(), 180);
   }
-
-  const TWITCH_RESERVED = new Set([
-    "directory", "following", "browse", "videos", "downloads", "jobs", "p", "u",
-    "settings", "subscriptions", "inventory", "wallet", "drops", "search",
-    "turbo", "login", "signup", "moderator", "popout", "messages", "friends",
-  ]);
-  const KICK_RESERVED = new Set([
-    "browse", "categories", "following", "search", "settings", "dashboard",
-    "terms-of-service", "privacy-policy", "community-guidelines", "dmca-policy",
-    "help", "about", "auth", "login", "register", "transactions", "subscriptions", "profile",
-  ]);
 
   function findThumbnailMatch(target) {
     if (!target || !target.closest) return null;

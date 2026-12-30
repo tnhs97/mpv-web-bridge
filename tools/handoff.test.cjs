@@ -102,57 +102,67 @@ test("browser actions exclude resolution presets, gestures, selection and modifi
       await guide.waitFor();
       await thumb.click({button:"right"});
       assert.equal(await guide.count(),0);
-      assert.match(await page.locator("#mpv-options").innerText(), /Shift \+ click.*Drag ←/);
-      await page.getByText("Select video", { exact: true }).click();
+      assert.match(await page.locator("#mpv-options").innerText(), /Shift \+ click.*Drag ↓/);
+      await page.locator("#mpv-options button").filter({ hasText: "Select video" }).click();
     }
     await page.getByText("Play selected", { exact: true }).click();
     const batch = (await launches()).at(-1);
     assert.ok(batch.url.endsWith("aaaaaaaaaaa"));
     assert.deepEqual(batch.items, ["https://www.youtube.com/watch?v=bbbbbbbbbbb"]);
-    const drag = async (dx, dy) => {
+    const drag = async (dx, dy, expectedLabel) => {
       const b = await pill.boundingBox();
       const x = b.x + b.width/2, y = b.y + b.height/2;
       await page.mouse.move(x,y);
       await page.mouse.down();
       await page.mouse.move(x+dx, y+dy, {steps:5});
-      if (await page.evaluate(() => window.preference !== false)) {
-        const action = dy > 0 ? "More options" : dx < 0 ? "Append to queue" : "Play in mpv";
-        assert.ok((await guide.innerText()).includes(action));
+      if (await page.evaluate(() => window.preference !== false) && expectedLabel) {
+        assert.ok((await guide.innerText()).includes(expectedLabel));
       }
       await page.mouse.up();
       assert.equal(await guide.count(),0);
     };
-    await drag(0,70);
+    await pill.click({button:"right"});
     assert.doesNotMatch(await page.locator("#mpv-options").innerText(), /quality|best available|\d+p/i);
     await page.locator("#mpv-options button").filter({hasText:"Audio only"}).click();
     assert.equal((await launches()).at(-1).quality,"audio");
-    await drag(-55,0);
+    await drag(0,60,"Append to queue");
     assert.equal((await launches()).at(-1).action,"append");
     assert.equal((await launches()).length,6);
-    await drag(55,0);
+    await drag(0,-60,"Play in mpv");
     assert.equal((await launches()).length,7);
+    await drag(60,0,"Audio only");
+    assert.equal((await launches()).at(-1).quality,"audio");
+    assert.equal((await launches()).length,8);
+    await drag(-60,0,"Select video");
+    assert.equal((await launches()).length,8);
+    assert.match(await page.locator("#mpv-selection").innerText(), /1 selected/);
+    await drag(-60,0,"Deselect video");
+    assert.equal(await page.locator("#mpv-selection").count(),0);
     const thumbBox = page.locator("#thumbnail").first();
     await thumbBox.hover();
     const b = await thumb.boundingBox();
     await page.mouse.move(b.x+10,b.y+10);
     await page.mouse.down();
-    await page.mouse.move(b.x+10,b.y-60,{steps:5});
-    assert.match(await guide.innerText(), /↑.*Audio only.*Esc/);
+    await page.mouse.move(b.x+70,b.y+10,{steps:5});
+    assert.match(await guide.innerText(), /→.*Audio only.*Esc/);
     await page.mouse.up();
     assert.equal((await launches()).at(-1).quality,"audio");
     await pill.hover();
+    const pb = await pill.boundingBox();
+    await page.mouse.move(pb.x+pb.width/2, pb.y+pb.height/2);
     await page.mouse.down();
+    await page.mouse.move(pb.x+pb.width/2, pb.y+pb.height/2-60, {steps:5});
     await page.keyboard.press("Escape");
     await page.mouse.up();
-    assert.equal((await launches()).length,8);
+    assert.equal((await launches()).length,9);
     await page.evaluate(() => window.toggle());
     assert.equal(await page.evaluate(() => window.preference),false);
     await page.mouse.move(900,500);
     await pill.hover();
     await guide.waitFor();
     assert.doesNotMatch(await guide.innerText(),/Drag|[←↑→↓]/i);
-    await drag(0,90);
-    assert.equal(await page.locator("#mpv-options").count(),0);
+    await drag(0,-90);
+    assert.equal((await launches()).length,9);
     await pill.click({button:"right"});
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#mpv-options").count(),0);
@@ -497,6 +507,203 @@ test("pill styling and placement cover player, scroll, toast, and adaptive thumb
     assert.ok(toastBox.y + toastBox.height <= dockBox.y);
     await dockPage.close();
 
+  } finally {
+    await browser.close();
+  }
+});
+
+test("VOZ-style direct drag-drop works on thumbnails, media links, and YouTube inline previews without breaking inputs or nav links", async () => {
+  const browser = await chromium.launch({ channel: "msedge" });
+  try {
+    const setupMockPage = async (url, body) => {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      page.setDefaultTimeout(5000);
+      await page.route("**/*", route => route.fulfill({ contentType: "text/html", body }));
+      await page.addInitScript(() => {
+        window.launches = [];
+        window.GM_getValue = (_, fallback) => fallback;
+        window.GM_setValue = (_, value) => { window.preference = value; };
+        window.GM_registerMenuCommand = (title, callback) => {
+          if (title.includes("gestures")) window.toggle = callback;
+        };
+        window.GM_xmlhttpRequest = request => {
+          if (request.url.endsWith("/play")) window.launches.push(JSON.parse(request.data));
+          request.onload?.({ status: 200, responseText: '{"ok":true}' });
+        };
+        window.GM_addStyle = css => document.addEventListener("DOMContentLoaded", () => {
+          document.head.appendChild(document.createElement("style")).textContent = css;
+        });
+      });
+      await page.addInitScript({ path: "userscript/mpv-forwarder.user.js" });
+      await page.goto(url);
+      return page;
+    };
+
+    const mouseDrag = async (page, locator, dx, dy) => {
+      const box = await locator.boundingBox();
+      const sx = box.x + Math.min(36, box.width / 2);
+      const sy = box.y + Math.min(36, box.height / 2);
+      await page.mouse.move(sx, sy);
+      await page.mouse.down();
+      await page.mouse.move(sx + dx, sy + dy, { steps: 8 });
+      const guideText = await page.evaluate(() => document.getElementById("mpv-guide")?.innerText || null);
+      await page.mouse.up();
+      return guideText;
+    };
+
+    // 1. YouTube: static thumbnails, title links, Shorts, inline preview video surface, nav link, and input drop target
+    const ytPage = await setupMockPage(
+      "https://www.youtube.com/watch?v=abcdefghijk",
+      `<style>body { margin: 0; padding: 120px 140px; }</style>
+        <div id="movie_player" style="width:320px;height:180px"><video id="main-vid"></video></div>
+        <div style="display:flex;gap:32px;margin-top:24px;align-items:flex-start">
+          <div>
+            <a id="thumb-a" href="/watch?v=aaaaaaaaaaa" style="display:block;width:240px;height:135px;background:#222">
+              <img width="240" height="135" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+            </a>
+            <a id="title-c" href="/watch?v=ccccccccccc" style="display:inline-block;margin-top:8px;padding:6px">Title video C</a>
+          </div>
+          <a id="short-d" href="/shorts/ddddddddddd" style="display:block;width:140px;height:200px;background:#333">
+            <img width="140" height="200" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+          </a>
+          <ytd-video-preview style="display:block;width:260px;height:160px;background:#444">
+            <a href="/watch?v=eeeeeeeeeee" style="display:block;width:260px;height:160px">
+              <div id="inline-preview-player" style="width:260px;height:160px">
+                <video id="preview-vid" style="width:260px;height:160px"></video>
+              </div>
+            </a>
+          </ytd-video-preview>
+        </div>
+        <div style="margin-top:24px;display:flex;gap:24px">
+          <a id="nav-link" href="/feed/subscriptions" style="padding:8px">Subscriptions</a>
+          <input id="search-box" type="text" style="width:240px;height:36px">
+        </div>`
+    );
+    await ytPage.locator("#main-vid").evaluate(video => {
+      Object.defineProperties(video, {
+        paused: { value: false, writable: true },
+        currentTime: { value: 42 },
+        duration: { value: 300 },
+      });
+      video.pause = () => { video.paused = true; };
+    });
+
+    const ytLaunches = () => ytPage.evaluate(() => window.launches);
+    const startUrl = ytPage.url();
+
+    // Drag thumbnail UP -> Play in mpv, leaves main player unpaused, no navigation
+    const playPreview = await mouseDrag(ytPage, ytPage.locator("#thumb-a"), 0, -75);
+    assert.match(playPreview || "", /↑.*Play in mpv/);
+    assert.equal(ytPage.url(), startUrl);
+    assert.equal(await ytPage.locator("#main-vid").evaluate(v => v.paused), false);
+    assert.equal((await ytLaunches()).length, 1);
+    assert.equal((await ytLaunches())[0].url, "https://www.youtube.com/watch?v=aaaaaaaaaaa");
+    assert.equal((await ytLaunches())[0].startSeconds, undefined);
+
+    // Drag thumbnail DOWN -> Append to queue
+    const appendPreview = await mouseDrag(ytPage, ytPage.locator("#thumb-a"), 0, 75);
+    assert.match(appendPreview || "", /↓.*Append to queue/);
+    assert.equal((await ytLaunches()).length, 2);
+    assert.equal((await ytLaunches())[1].action, "append");
+
+    // Drag title link RIGHT -> Audio only
+    const audioPreview = await mouseDrag(ytPage, ytPage.locator("#title-c"), 80, 0);
+    assert.match(audioPreview || "", /→.*Audio only/);
+    assert.equal((await ytLaunches()).length, 3);
+    assert.equal((await ytLaunches())[2].url, "https://www.youtube.com/watch?v=ccccccccccc");
+    assert.equal((await ytLaunches())[2].quality, "audio");
+
+    // Drag LEFT on thumb A + Short D -> Select batch; drag LEFT on A again -> Deselect; Play selected launches D
+    const selPreview1 = await mouseDrag(ytPage, ytPage.locator("#thumb-a"), -80, 0);
+    assert.match(selPreview1 || "", /←.*Select video/);
+    const selPreview2 = await mouseDrag(ytPage, ytPage.locator("#short-d"), -80, 0);
+    assert.match(selPreview2 || "", /←.*Select video/);
+    assert.match(await ytPage.locator("#mpv-selection").innerText(), /2 selected/);
+    const deselPreview = await mouseDrag(ytPage, ytPage.locator("#thumb-a"), -80, 0);
+    assert.match(deselPreview || "", /←.*Deselect video/);
+    assert.match(await ytPage.locator("#mpv-selection").innerText(), /1 selected/);
+    await ytPage.getByText("Play selected", { exact: true }).click();
+    assert.equal((await ytLaunches()).length, 4);
+    assert.equal((await ytLaunches())[3].url, "https://www.youtube.com/shorts/ddddddddddd");
+
+    // Short drag (< 32px) cancels cleanly without launching or navigating
+    const shortPreview = await mouseDrag(ytPage, ytPage.locator("#thumb-a"), 0, -16);
+    assert.equal(shortPreview, null);
+    assert.equal((await ytLaunches()).length, 4);
+    assert.equal(ytPage.url(), startUrl);
+
+    // YouTube inline hover preview video surface (<video> inside <a>) falls back cleanly and suppresses click
+    const inlinePreview = await mouseDrag(ytPage, ytPage.locator("#preview-vid"), 0, -75);
+    assert.match(inlinePreview || "", /↑.*Play in mpv/);
+    assert.equal(ytPage.url(), startUrl);
+    assert.equal((await ytLaunches()).length, 5);
+    assert.equal((await ytLaunches())[4].url, "https://www.youtube.com/watch?v=eeeeeeeeeee");
+
+    // Non-media navigation link is never intercepted
+    const navPreview = await mouseDrag(ytPage, ytPage.locator("#nav-link"), 0, -75);
+    assert.equal(navPreview, null);
+    assert.equal((await ytLaunches()).length, 5);
+
+    // Dropping a supported media link onto an <input> is NOT intercepted (URL pastes natively)
+    const inputBox = await ytPage.locator("#search-box").boundingBox();
+    const thumbBox = await ytPage.locator("#thumb-a").boundingBox();
+    await ytPage.mouse.move(thumbBox.x + 20, thumbBox.y + 20);
+    await ytPage.mouse.down();
+    await ytPage.mouse.move(inputBox.x + 40, inputBox.y + 18, { steps: 8 });
+    await ytPage.mouse.move(inputBox.x + 44, inputBox.y + 18);
+    await ytPage.locator("#mpv-guide").waitFor({ state: "detached" });
+    await ytPage.mouse.up();
+    assert.equal(await ytPage.locator("#search-box").inputValue(), "https://www.youtube.com/watch?v=aaaaaaaaaaa");
+    assert.equal((await ytLaunches()).length, 5);
+
+    // Disabling gestures disables direct link/thumbnail drag-drop too
+    await ytPage.evaluate(() => window.toggle());
+    const disabledPreview = await mouseDrag(ytPage, ytPage.locator("#thumb-a"), 0, -75);
+    assert.equal(disabledPreview, null);
+    assert.equal((await ytLaunches()).length, 5);
+    await ytPage.close();
+
+    // 2. Twitch: UP plays, RIGHT audio-only, DOWN shows Queue unavailable without launching
+    const twPage = await setupMockPage(
+      "https://www.twitch.tv/directory/all",
+      `<style>body { margin: 0; padding: 120px; }</style>
+        <a id="tw-card" data-a-target="preview-card-image-link" href="https://www.twitch.tv/somechannel"
+          style="display:block;width:240px;height:135px">
+          <img width="240" height="135" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+        </a>`
+    );
+    const twPlay = await mouseDrag(twPage, twPage.locator("#tw-card"), 0, -75);
+    assert.match(twPlay || "", /↑.*Play in mpv/);
+    const twAudio = await mouseDrag(twPage, twPage.locator("#tw-card"), 80, 0);
+    assert.match(twAudio || "", /→.*Audio only/);
+    const twQueue = await mouseDrag(twPage, twPage.locator("#tw-card"), 0, 75);
+    assert.match(twQueue || "", /↓.*Queue unavailable/);
+    assert.match(await twPage.locator("#mpv-forwarder-toast").innerText(), /YouTube videos and Shorts/);
+    const twLaunches = await twPage.evaluate(() => window.launches);
+    assert.equal(twLaunches.length, 2);
+    assert.equal(twLaunches[0].url, "https://www.twitch.tv/somechannel");
+    assert.equal(twLaunches[1].quality, "audio");
+    await twPage.close();
+
+    // 3. Old Reddit: video post link triggers gesture; text-only post link is untouched
+    const rdPage = await setupMockPage(
+      "https://old.reddit.com/r/videos/",
+      `<style>body { margin: 0; padding: 120px; }</style>
+        <div class="thing" data-domain="v.redd.it">
+          <a id="rd-video" href="https://old.reddit.com/r/videos/comments/abc123/clip/" style="display:inline-block;padding:8px">Video post</a>
+        </div>
+        <div class="thing" data-domain="self.videos" style="margin-top:24px">
+          <a id="rd-text" href="https://old.reddit.com/r/videos/comments/def456/text/" style="display:inline-block;padding:8px">Text post</a>
+        </div>`
+    );
+    const rdVidPreview = await mouseDrag(rdPage, rdPage.locator("#rd-video"), 0, -75);
+    assert.match(rdVidPreview || "", /↑.*Play in mpv/);
+    const rdTxtPreview = await mouseDrag(rdPage, rdPage.locator("#rd-text"), 0, -75);
+    assert.equal(rdTxtPreview, null);
+    const rdLaunches = await rdPage.evaluate(() => window.launches);
+    assert.equal(rdLaunches.length, 1);
+    assert.equal(rdLaunches[0].url, "https://old.reddit.com/r/videos/comments/abc123/clip/");
+    await rdPage.close();
   } finally {
     await browser.close();
   }
