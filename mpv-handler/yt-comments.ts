@@ -673,6 +673,7 @@ export function renderYouTubeCommentsHtml(videoId: string, ipcId: string): strin
     </div>
   </div>
 </header>
+<div id="queue-away" class="status" hidden>Comments will return with the next YouTube video.</div>
 <main>
   <div id="list"><div class="status">Loading comments...</div></div>
   <button id="load-more" type="button">Load more comments</button>
@@ -685,7 +686,11 @@ async function followQueue() {
   try {
     const response = await fetch("/yt/current?ipc=" + IPC_ID, { cache: "no-store" });
     if (!response.ok) return;
-    const { videoId } = await response.json();
+    const { videoId, following } = await response.json();
+    const away = Boolean(following && !videoId);
+    document.querySelector("header").style.display = away ? "none" : "";
+    document.querySelector("main").style.display = away ? "none" : "";
+    document.getElementById("queue-away").hidden = !away;
     if (videoId && videoId !== VIDEO_ID) {
       location.replace("/yt/comments?v=" + encodeURIComponent(videoId) + "&ipc=" + IPC_ID);
       return;

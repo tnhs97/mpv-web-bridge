@@ -37,6 +37,7 @@ Deno.test("isKickLiveUrl rejects reserved paths and accepts live channels", () =
   assertEq(isKickLiveUrl("https://kick.com/categories"), false);
   assertEq(isKickLiveUrl("https://kick.com/following"), false);
   assertEq(isKickLiveUrl("https://kick.com/xqc"), true);
+  assertEq(isKickLiveUrl("https://kick.com/xqc?clip=clip_123"), false);
   assertEq(isKickLiveUrl("https://www.kick.com/trainwreckstv/"), true);
 });
 

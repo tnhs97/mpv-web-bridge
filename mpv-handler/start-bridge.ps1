@@ -62,7 +62,7 @@ if ($listener) {
         return
     }
     if ($Action -eq 'Restart') {
-        # Only regular YouTube players launched by this particular bridge.
+        # Only regular queue players launched by this particular bridge.
         $reconnect = @(Get-CimInstance Win32_Process -Filter "Name='mpv.exe' AND ParentProcessId=$($proc.Id)" |
             Sort-Object CreationDate | ForEach-Object {
                 if ($_.CommandLine -match '--input-ipc-server=\\\\\.\\pipe\\mpv-bridge-(yt_[a-f0-9]{8})(?=\s|"|$)') {

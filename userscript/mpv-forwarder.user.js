@@ -524,11 +524,35 @@
 
   const selected = new Map();
   let menu, tray, cancelDrag;
+  // Mirror the recording routes accepted by mpv-handler/playback.ts.
+  function isRecording(page) {
+    const { hostname: host, pathname: path } = page;
+    if (/^(?:(?:www|m)\.)?twitch\.tv$/.test(host) &&
+        /^\/(?:videos\/\d+|[\w-]+\/clip\/[\w-]+)\/?$/.test(path)) return true;
+    if (host === "clips.twitch.tv") return /^\/[\w-]+\/?$/.test(path);
+    if (/^(?:(?:www|m)\.)?kick\.com$/.test(host)) {
+      return /^\/[\w-]+\/(?:videos|clips)\/[\w-]+\/?$/.test(path) ||
+        (/^\/[\w-]+(?:\/clips)?\/?$/.test(path) && /^clip_[\w-]+$/.test(page.searchParams.get("clip") || ""));
+    }
+    if (host === "v.redd.it") return /^\/[\w-]+\/?$/.test(path);
+    if (/(?:^|\.)reddit\.com$/.test(host)) return /^\/(?:(?:r|user)\/[\w-]+\/)?comments\/[a-z0-9]+(?:\/|$)/i.test(path);
+    return /(?:^|\.)(?:x|twitter)\.com$/.test(host) && /^\/(?:\w+|i\/web)\/status\/\d+(?:\/|$)/.test(path);
+  }
+
   function queueId(url) {
     if (typeof url !== "string") return null;
-    const page = new URL(url);
+    let page;
+    try { page = new URL(url); } catch (_) { return null; }
+    if (!/^https?:$/.test(page.protocol) || page.username || page.password || page.port) return null;
+    if (isRecording(page)) return page.origin + page.pathname + "?clip=" + (page.searchParams.get("clip") || "");
+    if (/^(?:www\.)?youtu\.be$/i.test(page.hostname)) {
+      return page.pathname.match(/^\/([\w-]{11})(?:\/|$)/)?.[1] || null;
+    }
     if (!isYouTubeHost(page.hostname)) return null;
-    return watchId(url) || page.pathname.match(/^\/shorts\/([\w-]{11})\/?$/)?.[1];
+    return watchId(url) ||
+      page.pathname.match(/^\/shorts\/([\w-]{11})(?:\/|$)/)?.[1] ||
+      page.pathname.match(/^\/live\/([\w-]{11})(?:\/|$)/)?.[1] ||
+      null;
   }
 
   function toggleSelection(target) {
@@ -726,7 +750,7 @@
         return;
       }
       if (action === "append" && !queueId(target)) {
-        showToast("Queue supports YouTube videos and Shorts", true);
+        showToast("Only video and clip links can be queued", true);
         return;
       }
       launch(target, { action: action === "audio" ? "play" : action,
@@ -878,7 +902,7 @@
       return;
     }
     if (actionId === "append" && !queueId(url)) {
-      showToast("Queue supports YouTube videos and Shorts", true);
+      showToast("Only video and clip links can be queued", true);
       return;
     }
     sendToMpv(url, {

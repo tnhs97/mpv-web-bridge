@@ -31,6 +31,7 @@ local function is_twitch_live_url(url)
 end
 
 local function is_kick_live_url(url)
+    if url:match("[?&]clip=clip_[%w_%-]+") then return false end
     local channel = url:match("^https?://w?w?w?%.?m?%.?kick%.com/([%w_%-]+)/?$")
         or url:match("^https?://w?w?w?%.?m?%.?kick%.com/([%w_%-]+)/?%?")
     if not channel then

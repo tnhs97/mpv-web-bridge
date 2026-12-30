@@ -4,6 +4,36 @@ import assert from "node:assert/strict";
 
 const url = "https://www.youtube.com/watch?v=abcdefghijk";
 
+Deno.test("mixed playlists accept recordings and clips without live channel handoff", () => {
+  const videos = [
+    "https://www.twitch.tv/videos/123456",
+    "https://clips.twitch.tv/Clip-123",
+    "https://www.twitch.tv/channel/clip/Example",
+    "https://kick.com/channel/videos/1234-abcd",
+    "https://kick.com/channel/clips?clip=clip_123",
+    "https://kick.com/channel?clip=clip_123",
+    "https://www.reddit.com/r/test/comments/abc/title/",
+    "https://v.redd.it/abc/",
+    "https://x.com/example/status/123",
+    "https://twitter.com/example/status/123",
+    url,
+  ];
+  assert.deepEqual(queueUrls(videos), videos);
+  for (
+    const host of [
+      "twitch.tv/channel",
+      "kick.com/channel",
+      "twitch.tv.invalid/videos/2",
+      "name@twitch.tv/videos/1",
+      "reddit.com/r/test",
+      "x.com/home",
+      "example.com/video.mp4",
+    ]
+  ) {
+    assert.equal(queueUrls([url, "https://" + host]), null);
+  }
+});
+
 Deno.test("queues preserve deliberate duplicates, normalize Shorts, and reject unrelated URLs", () => {
   assert.deepEqual(
     queueUrls([url + "&list=ABC", "https://youtube.com/shorts/abcdefghijk"]),
@@ -54,6 +84,8 @@ Deno.test("the bridge accepts only known actions, video batches and preset names
 });
 
 Deno.test("the bundled config requests uncapped video and audio", () => {
-  const config = Deno.readTextFileSync(new URL("../portable_config/mpv.conf", import.meta.url));
+  const config = Deno.readTextFileSync(
+    new URL("../portable_config/mpv.conf", import.meta.url),
+  );
   assert.match(config, /^ytdl-format=bestvideo\+bestaudio\/best$/m);
 });

@@ -236,6 +236,12 @@ test("right-click Append reaches a paused Windows player under launcher permissi
     await page.locator("#mpv-thumb-btn").click({button:"right"});
     await page.locator("#mpv-options button").filter({hasText:"Append to queue"}).click();
     await page.getByText("Added 1 to mpv queue").waitFor();
+    const recordings = ["https://www.twitch.tv/videos/123456", "https://kick.com/example/videos/abc-123",
+      "https://www.reddit.com/r/test/comments/abc/title/", "https://x.com/example/status/123"];
+    const response = await fetch(base+"/play", {method:"POST", headers:{"X-MPV-Bridge":"1","Content-Type":"application/json"},
+      body:JSON.stringify({action:"append",url:recordings[0],items:recordings.slice(1)})});
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).count,6);
     const socket = net.connect(pipe);
     try {
       await once(socket,"connect");
@@ -245,7 +251,7 @@ test("right-click Append reaches a paused Windows player under launcher permissi
       socket.write('{"command":["get_property","playlist"]}\n');
       for(let i=0;i<100&&!raw.includes("\n");i++) await wait(20);
       const {data}=JSON.parse(raw.split("\n")[0]);
-      assert.equal(data.length,2);
+      assert.deepEqual(data.slice(2).map(item=>item.filename),recordings);
       assert.equal(data[0].current,true);
       assert.equal(data[1].filename,video);
     } finally {socket.destroy();}
@@ -707,11 +713,14 @@ test("VOZ-style direct drag-drop works on thumbnails, media links, and YouTube i
     assert.match(twAudio || "", /→.*Audio only/);
     const twQueue = await mouseDrag(twPage, twPage.locator("#tw-card"), 0, 75);
     assert.match(twQueue || "", /↓.*Queue unavailable/);
-    assert.match(await twPage.locator("#mpv-forwarder-toast").innerText(), /YouTube videos and Shorts/);
+    assert.match(await twPage.locator("#mpv-forwarder-toast").innerText(), /video and clip links/);
     const twLaunches = await twPage.evaluate(() => window.launches);
     assert.equal(twLaunches.length, 2);
     assert.equal(twLaunches[0].url, "https://www.twitch.tv/somechannel");
     assert.equal(twLaunches[1].quality, "audio");
+    await twPage.locator("#tw-card").evaluate(el => el.href = "https://www.twitch.tv/videos/123456");
+    await mouseDrag(twPage, twPage.locator("#tw-card"), 0, 75);
+    assert.equal(await twPage.evaluate(() => window.launches.at(-1).action), "append");
     await twPage.close();
 
     // 3. Old Reddit: video post link triggers gesture; text-only post link is untouched

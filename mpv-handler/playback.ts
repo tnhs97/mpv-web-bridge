@@ -1,15 +1,42 @@
 import { fileURLToPath } from "node:url";
 import { extractYouTubeVideoId } from "./yt-comments.ts";
 
+// Keep these recording routes in sync with the userscript. Channel URLs
+// can hand off to a separate Streamlink process and leave the playlist.
+function isRecording(page: URL): boolean {
+  const { hostname: host, pathname: path } = page;
+  if (
+    /^(?:(?:www|m)\.)?twitch\.tv$/.test(host) &&
+    /^\/(?:videos\/\d+|[\w-]+\/clip\/[\w-]+)\/?$/.test(path)
+  ) return true;
+  if (host === "clips.twitch.tv") return /^\/[\w-]+\/?$/.test(path);
+  if (/^(?:(?:www|m)\.)?kick\.com$/.test(host)) {
+    return /^\/[\w-]+\/(?:videos|clips)\/[\w-]+\/?$/.test(path) ||
+      (/^\/[\w-]+(?:\/clips)?\/?$/.test(path) &&
+        /^clip_[\w-]+$/.test(page.searchParams.get("clip") || ""));
+  }
+  if (host === "v.redd.it") return /^\/[\w-]+\/?$/.test(path);
+  if (/(?:^|\.)reddit\.com$/.test(host)) {
+    return /^\/(?:(?:r|user)\/[\w-]+\/)?comments\/[a-z0-9]+(?:\/|$)/i.test(
+      path,
+    );
+  }
+  return /(?:^|\.)(?:x|twitter)\.com$/.test(host) &&
+    /^\/(?:\w+|i\/web)\/status\/\d+(?:\/|$)/.test(path);
+}
+
 // Only accept video links for the queue. Never expose general IPC over HTTP.
 export function queueUrls(urls: unknown): string[] | null {
   if (!Array.isArray(urls) || !urls.length || urls.length > 50) return null;
   const result = [];
   for (const url of urls) {
     if (typeof url !== "string" || !/^https?:\/\//i.test(url)) return null;
-    const id = extractYouTubeVideoId(url);
-    if (!id) return null;
-    result.push("https://www.youtube.com/watch?v=" + id);
+    const page = URL.parse(url);
+    if (!page || page.username || page.password || page.port) return null;
+    const id = extractYouTubeVideoId(page.href);
+    if (id) result.push("https://www.youtube.com/watch?v=" + id);
+    else if (isRecording(page)) result.push(page.href);
+    else return null;
   }
   return result;
 }
@@ -123,12 +150,15 @@ export class MpvPipe {
 
 export class PlaybackQueues {
   private players = new Map<string, MpvPipe | null>();
-  add(id: string) {
+  private destinations = new Set<string>();
+  add(id: string, destination = true) {
     this.players.set(id, null);
+    if (destination) this.destinations.add(id);
   }
   remove(id: string) {
     this.players.get(id)?.close();
     this.players.delete(id);
+    this.destinations.delete(id);
   }
   private connect(id: string) {
     if (!this.players.has(id)) throw Error("Player closed");
@@ -154,12 +184,12 @@ export class PlaybackQueues {
       onExit();
     }
   }
-  async currentVideo(id: string) {
+  async currentPath(id: string) {
     const [path] = await this.connect(id).send([["get_property", "path"]]);
-    return typeof path === "string" ? extractYouTubeVideoId(path) : null;
+    return typeof path === "string" ? path : "";
   }
   append(urls: string[]) {
-    const id = Array.from(this.players.keys()).at(-1);
+    const id = Array.from(this.destinations).at(-1);
     if (!id) return null;
     const done = this.appendBatch(id, urls);
     return { id, done };

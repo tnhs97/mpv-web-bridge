@@ -138,6 +138,7 @@ export function getTwitchChannel(url: string): string | null {
 }
 
 export function isKickLiveUrl(url: string): boolean {
+  if (/^clip_[\w-]+$/.test(URL.parse(url)?.searchParams.get("clip") || "")) return false;
   const m = url.match(/^https?:\/\/(?:www\.|m\.)?kick\.com\/([A-Za-z0-9_-]+)\/?(?:\?.*)?$/i);
   if (!m) return false;
   return !RESERVED_KICK.has(m[1].toLowerCase());
@@ -365,7 +366,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
     activeYtIpcIds.add(id);
     queued.add(id);
     await queues.restore(id, Number(match[2]), () => forgetPlayer(id));
-    if (activeYtIpcIds.has(id)) logLine("Reconnected YouTube queue after restart");
+    if (activeYtIpcIds.has(id)) logLine("Reconnected mpv queue after restart");
   }));
   const seekMpv = options.seekMpv ?? seekMpvViaPipe;
   const fetchComments = options.fetchComments ?? fetchYouTubeComments;
@@ -473,8 +474,9 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       if (reqUrl.origin !== localBase || req.headers.get("sec-fetch-site") !== "same-origin" || !activeYtIpcIds.has(id)) {
         return jsonResponse({ ok: false }, 404);
       }
-      const videoId = queued.has(id) ? await queues.currentVideo(id).catch(() => null) : null;
-      return jsonResponse({ videoId });
+      if (!queued.has(id)) return jsonResponse({videoId:null});
+      const path = await queues.currentPath(id).catch(() => "");
+      return jsonResponse({ videoId: extractYouTubeVideoId(path), following: Boolean(path) });
     }
 
     if (req.method === "POST" && pathname === "/yt/seek") {
@@ -533,7 +535,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       const items = batch && (payload.items === undefined || Array.isArray(payload.items))
         ? queueUrls([url, ...(payload.items ?? [])]) : null;
       if (batch && (!items || quality !== "default" || startSeconds !== undefined)) {
-        return jsonResponse({ ok: false, error: "Queue accepts up to 50 YouTube videos" }, 400);
+        return jsonResponse({ ok: false, error: "Queue accepts up to 50 supported video or clip links" }, 400);
       }
       if (
         startSeconds !== undefined &&
@@ -582,7 +584,10 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
 
         const chatLaunchUtcMs = twitchChannel ? Date.now() : 0;
         const chatPid = twitchChannel ? launchChatterino(mpvDir, twitchChannel, logLine) : null;
-        const ytIpcId = ytVideoId ? `yt_${action === "new" && !batch ? "separate_" : ""}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
+        // Keep the existing pipe prefix so the launcher can reconnect across upgrades.
+        const queueTarget = batch || (action !== "new" && Boolean(queueUrls([url])));
+        const ytIpcId = ytVideoId || queueTarget
+          ? `yt_${queueTarget ? "" : "separate_"}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
         const ytWinPid = ytVideoId && ytIpcId
           ? launchYouTubeCommentsWindow(localBase, ytVideoId, ytIpcId, logLine)
           : null;
@@ -626,7 +631,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           return jsonResponse({ ok: true, launcher: "streamlink", chat: chatPid !== null });
         }
 
-        const proxiedUrl = ytVideoId ? null : await hlsProxy.maybeCreateDisguisedHlsProxy(url, referer, ua);
+        const proxiedUrl = ytVideoId || items ? null : await hlsProxy.maybeCreateDisguisedHlsProxy(url, referer, ua);
         const targetUrl = proxiedUrl || url;
 
         const args: string[] = [...playerBaseArgs, ...youtubeArgs];
@@ -665,7 +670,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const mpvPid = child.pid;
         if (ytIpcId) {
           activeYtIpcIds.add(ytIpcId);
-          if (action !== "new" || batch) queues.add(ytIpcId);
+          queues.add(ytIpcId, queueTarget);
           if (items && items.length > 1) queued.add(ytIpcId);
         }
         const timer = setTimeout(unlockLaunch, launchCooldownMs);
