@@ -1,8 +1,8 @@
 # What to build next for my own viewing
 
-30 December 2026 · Windows · Bridge and userscript 2.9.3
+30 December 2026 · Windows · Bridge and userscript 2.9.3 (updated 1 January 2027)
 
-**Start with the wait between YouTube videos.** If I pick five videos, I want to press Play once and watch all five without waiting for yt-dlp between them. Then make it easier to see what I picked and change my mind while I browse.
+**Next, show the videos I selected.** Let me check titles and order before sending them to mpv.
 
 This is the only active feature list. Codex and agy should update it here when work lands. Keep usage instructions in the [README](../README.md) and completed changes in the [changelog](../CHANGELOG.md).
 
@@ -13,6 +13,26 @@ Give the most weight to what I do every day, how long I wait and how often I hav
 This order assumes I use the YouTube queue and comments often, based on the recent work. If a site I actually watch stops playing, fix that first. An unusual failure in a test alone can wait. Keep a few basic promises even for personal use. Don't lose my place, control the wrong player or expose private stream links.
 
 ## Already in the local build
+
+The next queued YouTube item is prepared during the last 30 seconds. The native sidebar now follows mpv events. [Real-video measurements](queue-benchmark.md) show a median transition gap of 374 ms and no repeated state requests during an eight-second VOD pause.
+
+Native chat now reuses parsed messages and YouTube comments remeasure edited threads individually. [Scrolling measurements](render-benchmark.md) show less work per draw with little change in redraw timing.
+
+The subsequent [CUA Driver wheel tests](scroll-benchmark.md) confirmed 180 points per notch and redraws close to the refresh intervals of both monitors.
+
+The native host has been migrated from egui/eframe to a consolidated GPUI 0.3.0 implementation in [`native-host/`](../native-host/Cargo.toml) (Rust `1.101.0`), installed at `mpv-handler\mpv-host.exe` with the previous egui binary retained at `mpv-handler\mpv-host.egui.bak` for rollback. Setting `inactive_frame_interval: None` and using per-monitor DXGI `WaitForVBlank` pacing achieved **6.84–6.92 ms** on 144 Hz landscape and **16.58–16.59 ms** on 60 Hz portrait while cutting private memory by **53–61%** (`82–109 MiB` vs. `211–233 MiB`) and Twitch 60 Hz CPU by **5.8×** (`51.35% → 8.85%`). Verified on both physical monitors across YouTube comments (circular avatars, loading skeleton), Twitch VOD replay (8 animated 7TV emotes), Kick VOD replay (`xqc`), mixed Twitch→YouTube queue switching, and live Twitch embedded Chatterino (`eslcs`). See [GPUI comparison and measurements](gpui-benchmark.md).
+
+The host shows a loading ring until mpv starts playback. The sidebar uses placeholder rows until comments or chat arrive. The header has a clock for message times or an external link for YouTube.
+
+The last video stays open for reading. YouTube comments and replies use 16-point body text. The native panels smooth wheel input and reuse offscreen row heights. Twitch and Kick replay show **Jump to latest** while reading earlier messages. Verified with public recordings on both sites, including a queue transition from YouTube to Twitch.
+
+The Rust host embeds the installed mpv and displays YouTube comments and Twitch or Kick replay. Ctrl+B toggles chat. CUA Driver verified both monitors, fullscreen, divider resizing and a Twitch-to-YouTube queue change in the same window. Live Twitch uses a dedicated Chatterino split inside the host, with standalone Chatterino as fallback. Twitch and Kick recordings keep the synchronized replay panel.
+
+Tested the live split with Chatterino 7TV 2.5.6 and Streamlink 8.6.3 through the bridge on jinnytty. CUA Driver moved the same stream between the 2560×1440 and 1080×1920 displays. Messages and emotes continued updating. The chat window matched the panel bounds after dragging each divider. Ctrl+B and F worked on both displays. Closing the host stopped the player, Streamlink and its dedicated chat process.
+
+On Twitch recording 2973002131, 12-second samples of the release host averaged 1.55% total CPU on the landscape display and 1.58% on portrait during 1440p playback. At 01:42 paused with animated emotes, the installed build averaged 1.15% CPU and 225 MiB private memory. The first prototype reached 8% paused in a nearby emote-heavy scene. These short samples exclude mpv and Deno. mpv recorded two dropped frames during portrait playback and a third during the resize and fullscreen checks. Translation still needs hands-on verification in this host.
+
+Twitch replay now loads overlapping time ranges. On [VOD 2973002131](https://www.twitch.tv/videos/2973002131), Twitch rejected the old cursor request after 59 messages. The updated panel reached 150 unique messages at 01:42 and crossed 00:57 again after rewinding to 00:52.
 
 Twitch and Kick VOD replay now renders [7TV channel and global emotes](../mpv-handler/seventv.ts) alongside native emotes. The live replay check loaded images on Caedrel's Twitch VOD at 10:00 and xQc's Kick VOD at 30:00 in the same playlist. Emotes use the current channel set.
 
@@ -37,17 +57,7 @@ The stock mpv selector switched between two entries using g then p, Down and Ent
 
 ## Next up
 
-### 1. Start the next video without the long pause
-
-When the current video is nearly over, prepare the next one. If I move a different video into second place, prepare that one instead. Leave the rest of the queue alone.
-
-**Why first.** The [startup measurements](youtube-startup.md) show how much preparation can help an ordinary click. They don't measure the pause between queued videos. Time that pause before changing anything.
-
-**Where to start.** In [youtube-cache.ts](../mpv-handler/youtube-cache.ts) the first launch gets a one-use ticket that expires after 35 seconds. Warming the cache alone won't make the second item use it. First get a second item to claim its own result after a minute of playback. Then trigger that work near the end of the current item from the player script. Match the video and format, respect prefetch settings and keep ordinary playback working if a lookup misses.
-
-**Try it.** Play three videos with and without preparation. Compare the gaps between them. Move the third video ahead of the second and check that it starts with the right picture, sound and comments. Keep the change if the pause is noticeably shorter without slowing the video I'm watching.
-
-### 2. Let me see the videos I selected
+### 1. Let me see the videos I selected
 
 Dragging left on a YouTube thumbnail makes selecting videos quick, but the bar still just says “5 selected”. Clicking the count should show the titles in order. Let me move one to the top or remove it without finding the thumbnail again. After I send the batch, offer a short Undo option for accidental additions.
 
@@ -55,7 +65,7 @@ Dragging left on a YouTube thumbnail makes selecting videos quick, but the bar s
 
 **Try it.** Select five videos, scroll away, remove one and change the order. The four remaining titles should appear in that order in mpv. The active playlist already has move and remove controls in mpv. Keep those.
 
-### 3. Make the destination obvious when two players are open
+### 2. Make the destination obvious when two players are open
 
 Shift-click currently adds to the most recently opened regular YouTube player. Keep that fast when there's one player. With two, show the destination title in the right-click menu and let me choose another. Confirm with “Added to [video title]”. Keep Ctrl-click windows separate.
 
@@ -63,7 +73,7 @@ Shift-click currently adds to the most recently opened regular YouTube player. K
 
 **Try it.** Put a concert in one window and a tutorial in another. Add the next lesson without interrupting the concert or moving its comments panel.
 
-### 4. Let me decide when comments or chat should open
+### 3. Let me decide when comments or chat should open
 
 Sometimes I want YouTube comments and clickable timestamps. Sometimes I just want the video. Add **Play without panel** to the existing right-click menu. Let me remember that choice separately for YouTube and Twitch. Later, let me open the panel for a video that's already playing without restarting it.
 
@@ -71,7 +81,7 @@ Sometimes I want YouTube comments and clickable timestamps. Sometimes I just wan
 
 **Try it.** Play one video with comments, then a second one without them. The first window pair should stay where it is.
 
-### 5. Continue in the browser at the same point
+### 4. Continue in the browser at the same point
 
 If I watch a tutorial to 18:42 in mpv and switch back to the original tab, **Go to mpv's position** should move the browser to 18:42 and leave it paused. No need to remember a timestamp or keep a permanent history.
 
@@ -88,6 +98,10 @@ If I watch a tutorial to 18:42 in mpv and switch back to the original tab, **Go 
 | A launch fails and leaves the browser paused | Offer **Resume here** for the exact video the script paused. The toast already distinguishes duplicates and appends. Make the button agree with it. Only show **Playing** after confirmation from mpv. Don't start a second audio source automatically. |
 | An embedded site keeps sending a preview or the wrong quality | Fix the playlist ranking first. If it still guesses wrong, add **Other sources** with host and type, clear old choices on server switches and hide signed URLs. |
 | I regularly switch from watching to listening | Try one shortcut that switches between audio only and the previous picture quality at the same position. Keep it only if it's easier than the existing audio-only shortcut. |
+
+### Do YouTube comments need avatars?
+
+Before extending the emote cache to YouTube avatars, compare the same real comment thread with profile photos, initials and no avatar column on both monitors. Check whether photos help identify repeat commenters and follow replies, how much room they take from the text and how many image requests they add. Decide whether to keep, simplify or remove avatars before investing in a persistent cache.
 
 ## Only if I run into it
 
@@ -132,9 +146,9 @@ Earlier checks below used the retired quality picker.
 <details>
 <summary>Making the next video start faster</summary>
 
-First prove that item two can claim the right extraction after the original ticket expires. Design a process-scoped credential with short-lived per-entry authorization bound to the current URL and exact extractor arguments. Revoke on exit, reject replays and fall back to stock yt-dlp on mismatch. Key jobs by video, effective format and extraction settings. Preserve exclusion rules and user prefetch preferences.
+Implemented in the local build. The adapter uses the inherited player token to claim one exact URL and extractor argument list at a time. The first entry still expires after 35 seconds. A prediction can be claimed later and is replaced when the playlist changes. Pending selection changes do not interrupt another viewer's shared extraction. A bridge restart loses the in-memory authorization, so already-open players fall back to ordinary yt-dlp.
 
-Then warm only the next eligible entry near playback end, reschedule on skips or reorder and prioritize foreground work. Test disabled mode, rapid changes, expired URLs and format mismatches. Compare cold and warm inter-item gaps, cache hits and wasted extractions using the [existing benchmark approach](youtube-startup.md).
+See the [benchmark and repeatable scenarios](queue-benchmark.md). Longer-term checks could track wasted extractions and performance on slower networks.
 
 </details>
 

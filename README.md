@@ -4,7 +4,7 @@
 
 Play browser video in **mpv on Windows**. Click **▶ mpv** to pause YouTube or a Twitch VOD and continue at the same position. Use a thumbnail button to open another video without interrupting playback.
 
-The userscript sends URLs to a local Deno bridge on `127.0.0.1:47832`. The bridge launches portable mpv and can tile YouTube comments, live Twitch chat or Twitch and Kick replay beside it.
+The userscript sends URLs to a local Deno bridge on `127.0.0.1:47832`. The bridge launches portable mpv and can embed it in a single Rust window with YouTube comments or Twitch and Kick replay. For live Twitch channels, the same window can embed Chatterino.
 
 [Quick start](#quick-start) · [Install](#install) · [Use](#use) · [YouTube startup](#youtube-startup) · [Configuration](#configuration) · [Architecture](#how-it-works) · [Troubleshooting](#troubleshooting) · [Development](#development)
 
@@ -28,7 +28,7 @@ With Tampermonkey or Violentmonkey enabled, [install the userscript](http://127.
 | Resume position | Recorded video | VODs and clips | When readable | When readable |
 | Streamlink live | — | Yes | Yes | — |
 | Companion window | Comments and translation | Live chat and VOD replay | VOD replay | — |
-| Extraction prefetch | Watch pages | — | — | — |
+| Extraction prefetch | Watch pages and next queued video | — | — | — |
 
 ## Install
 
@@ -44,10 +44,11 @@ With Tampermonkey or Violentmonkey enabled, [install the userscript](http://127.
 | Component | Enables |
 | --- | --- |
 | Rust for Windows (`rustc` and a linker) | Build the optional YouTube cache adapter or native window tiler. |
-| Microsoft Edge | YouTube comments and VOD replay in a separate app window, even if you browse in Firefox |
+| Rust with Cargo and MSVC build tools | Build the native Windows sidebar |
+| Microsoft Edge | Separate fallback panel if the native host is absent, disabled or unavailable at startup |
 | BlinkTranslate CLI and a configured translation provider | On-demand English translation of comments and replies |
 | Streamlink on `PATH` | Twitch and Kick live channel playback at `best` quality |
-| Chatterino or Chatterino7 | Twitch channel chat beside mpv |
+| Chatterino or Chatterino7 | Live Twitch chat inside the native host |
 
 </details>
 
@@ -79,7 +80,11 @@ Run the remaining commands from the repository root unless otherwise stated. For
 rustc -O mpv-handler/youtube_cache.rs -o mpv-handler/youtube-cache.exe
 ```
 
-For native window placement, run `..\deno.exe task build-tiler` in the recommended layout. The bridge uses `mpv-handler\tile-windows.exe` when present and PowerShell when absent.
+To install the native sidebar (GPUI 0.3.0), close hosted players and run `.\native-host\install.ps1` from the repository root. It builds the release host with Rust `1.101.0` (`native-host/rust-toolchain.toml`), backs up any previous egui executable to `mpv-handler\mpv-host.egui.bak`, and copies `mpv-host.exe` into `mpv-handler`. Restart the bridge after upgrading its code.
+
+For video launches with comments or replay, the host embeds your existing mpv.exe with `--wid`. **Ctrl+B** toggles chat. **F** toggles fullscreen, which starts with chat hidden. Drag the 3 px divider to resize. Chat moves below the video in tall windows. Use **Ctrl+Wheel**, **Ctrl++**, **Ctrl+-**, or **Ctrl+0** over the sidebar to zoom comments or replay separately (`70–200%` in 10% steps). Select text and press **Ctrl+C** to copy. The host remembers window bounds, sidebar width, visibility, zoom, and timestamp setting. Set `MPV_BRIDGE_PANEL=edge` before starting the bridge to use separate panels. Audio-only launches use the separate panel path.
+
+For separate window placement, run `..\deno.exe task build-tiler` in the recommended layout. The bridge uses `mpv-handler\tile-windows.exe` when present and PowerShell when absent.
 
 Choose a startup method.
 
@@ -137,7 +142,15 @@ Hover over an mpv button for about half a second or focus it with Tab to see the
 
 **Mixed playlists** — Shift-click or drag down to append YouTube videos and Shorts, Twitch and Kick recordings and clips, Reddit video posts and X/Twitter video posts. You can switch tabs or sites between appends. Each page keeps its own selection of up to 50 links. **Play selected** starts a new playlist in selection order. **Append** adds the batch to the most recent regular queue player or starts one. Ctrl-click players stay separate. Live Twitch and Kick channels and captured streams use direct playback outside this queue.
 
-**Chat replay** — opening a Twitch or Kick VOD starts an Edge panel that follows mpv's time, including pauses and seeks. Kick requires the recording to appear in the channel's recent videos. A missing replay or API error can leave the panel empty while playback continues. YouTube comments and replay can switch within the same panel. Twitch live chat still uses Chatterino.
+**Chat replay** — opening a Twitch or Kick VOD starts a replay panel that follows mpv's time, including pauses and seeks. Kick requires the recording to appear in the channel's recent videos. A missing replay or API error can leave the panel empty while playback continues. YouTube comments and replay can switch within the same panel. Twitch live chat still uses Chatterino.
+
+Click the clock icon in the replay header to hide or show message timestamps. The panel remembers your choice for both sites. The playback clock stays visible.
+
+While media opens, a ring marks the video area and animated placeholder rows mark the sidebar. Each clears independently. The arrow in the top-right corner of YouTube comments opens the video on YouTube.
+
+Scroll up in Twitch or Kick replay to read earlier messages. **Jump to latest** resumes following chat at the current playback time without seeking the video. Replay retains up to 300 messages in the native panel.
+
+With comments or replay, mpv holds the last frame when the queue ends so you can keep reading. Press **Q** or close the window when you're done. Earlier queue entries still advance automatically.
 
 The panel renders native Twitch and Kick emotes plus global and channel 7TV emotes, including aliases, animation and zero-width overlays. Hover for the name and provider. The bridge uses public APIs without Firefox cookies and caches the current sets for 15 minutes. The panel loads images from the providers' CDNs. Older recordings can show different emotes if the channel changed its set. Missing images fall back to text.
 
@@ -167,10 +180,10 @@ On Windows, the bridge requests keyboard focus once when the new mpv window appe
 
 ### Comments and chat
 
-- **YouTube** opens a dark Edge panel when Edge is detected. Sort by **Top** or **Newest**, load more comments, expand replies, select **Load more replies** when available and click timestamps to seek the paired player. The panel shows likes, highlights creator names and displays pin and heart badges when available. It uses InnerTube with a yt-dlp fallback for the initial page. Sorting and replies depend on YouTube's response. Live chat is unavailable here.
+- **YouTube** shows comments in the native sidebar or the Edge fallback. Sort by **Top** or **Newest**, load more comments, expand replies, select **Load more replies** when available and click timestamps to seek the paired player. The panel shows likes, highlights creator names and displays pin and heart badges when available. It uses InnerTube with a yt-dlp fallback for the initial page. Sorting and replies depend on YouTube's response. Live chat is unavailable here.
 - **Translate to English** appears for comments and replies detected as non-English when the BlinkTranslate CLI is available. Detection runs locally using script checks and ELD, downloaded by Deno on first use. Only a click sends the selected text through BlinkTranslate and its configured provider. **Show original** and **Show English** reuse the result. Short or mixed-language text can be misclassified.
-- **Twitch live** opens the channel in Chatterino when detected. The bridge looks for `chatterino.exe` in the `chatterino` folder beside mpv, `Chatterino` or `Chatterino7` under `C:\Program Files`, then `%LOCALAPPDATA%\Programs\Chatterino`.
-- **Window placement** uses the foreground monitor's work area. The helper places mpv on the left and the companion on the right, targeting 22% of the width within 340–460 pixels. It waits up to 10 seconds for both windows, or 15 seconds when locating a Streamlink player. Once paired, closing mpv requests that the companion close too. The mpv fronting script clears always-on-top after 0.5 seconds.
+- **Twitch live** uses Chatterino's built-in split embedding on Windows. Chat sits beside mpv in wide windows and below it in tall windows. Drag the divider to resize. Click the video before using **Ctrl+B** or **F** so typing stays in chat. The bridge launches a dedicated split and leaves existing Chatterino windows alone. If the host is disabled or embedding fails, it tries standalone Chatterino. The bridge looks for `chatterino.exe` in the `chatterino` folder beside mpv, `Chatterino` or `Chatterino7` under `C:\Program Files`, then `%LOCALAPPDATA%\Programs\Chatterino`.
+- **Separate window placement** uses the foreground monitor's work area. The helper places mpv on the left and the companion on the right, targeting 22% of the width within 340–460 pixels. It waits up to 10 seconds for both windows, or 15 seconds when locating a Streamlink player. Once paired, closing mpv requests that the companion close too. The mpv fronting script clears always-on-top after 0.5 seconds.
 
 ## YouTube startup
 
@@ -178,11 +191,22 @@ On Windows, the bridge requests keyboard focus once when the new mpv window appe
 | --- | --- |
 | Visible YouTube `/watch` page for 650 ms | Send a prefetch hint for the current video ID. This follows playlist changes and in-page navigation. |
 | Hover over the **mpv button** for 180 ms | Request the watch video under the player or thumbnail button. Hovering over the image alone is insufficient. |
+| Final 30 seconds of playback | Prepare the next queued YouTube watch URL. Reordering or appending updates the prediction. Pausing or seeking away cancels the pending selection. |
 | Click | Join the pending extraction, claim a cached result or start extraction immediately. Player-button clicks read the position at this point. |
 
 The bridge holds up to **four full yt-dlp results** in memory for **90 seconds**, expiring them 60 seconds before a known signed URL expiry if sooner. The adapter checks mpv's arguments before passing the result to mpv's own hook, preserving audio, video, subtitles, chapters and headers.
 
 Only one background extraction runs at a time, with at least five seconds between starts. The bridge may drop hints while busy. Duplicate launches are suppressed for up to 12 seconds per YouTube video ID or six seconds per other URL. The guard ends early when the launched process exits. Failed extraction falls back to stock yt-dlp. If cached media fails during opening, mpv retries once in the same window.
+
+In the native host, mpv events switch the sidebar at playback start. Local VOD clock samples advance chat during playback. Pausing stops the samples and seeking resynchronizes chat even while paused. Edge fallback panels retain their previous polling behavior.
+
+The [native scrolling benchmark](docs/render-benchmark.md) measured 21% less time per median YouTube comment redraw and 34% less for Twitch replay. Redraw intervals stayed about the same.
+
+Native comments and replay now move 180 points per wheel notch with a 140 ms animation. VSync paces redraws on the active display. See the [two-monitor wheel tests](docs/scroll-benchmark.md).
+
+Normal launches now use the consolidated GPUI native host with per-monitor refresh pacing and lower CPU/memory. See the [GPUI benchmark and migration summary](docs/gpui-benchmark.md).
+
+The [real-video queue benchmark](docs/queue-benchmark.md) measured a median gap of **374 ms**, down from **6,281 ms** across six transitions per build. Prefetch prepares extraction metadata. Buffering the streams still takes time.
 
 ### Measured click-to-playback time
 
@@ -210,7 +234,7 @@ Set environment variables before starting the bridge. Defaults apply when unset.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `MPV_YT_PREFETCH` | `watch` when caching is available | `hover` prefetches only on button hover. `0` extracts only on click and still allows reuse. |
+| `MPV_YT_PREFETCH` | `watch` when caching is available | Only the default `watch` mode prepares queued entries. `hover` prefetches only on button hover. `0` extracts only on click and still allows reuse. |
 | `MPV_YT_CACHE` | Enabled when prerequisites are present | `0` disables speculation, the cache adapter and the unpacked extractor override. |
 | `BLINK_TRANSLATE_EXE` | Automatic | The bridge checks this override, `PATH`, `BlinkTranslate\blink-translate.exe` beside mpv, then `%USERPROFILE%\Documents\softs\BlinkTranslate\blink-translate.exe`. The first existing file wins. |
 | `MPV_BRIDGE_DEBUG_LOG` | Off | `1` logs full URLs, which may contain signed tokens. |
@@ -242,7 +266,7 @@ flowchart TD
     A -->|"One-use claim"| C
     C -->|"Cache miss"| D["yt-dlp"]
     Y -->|"Direct extraction"| D
-    B -->|"YouTube"| E["Edge comments"]
+    B -->|"YouTube"| E["Native comments or Edge fallback"]
     E -->|"Seek via bridge and named pipe"| M
     B -->|"Twitch live"| T["Chatterino"]
 ```
@@ -265,7 +289,7 @@ The bridge binds to IPv4 loopback. `POST /play`, `POST /yt/prefetch` and `GET /y
 | `GET /replay/emotes` | Global and channel 7TV emotes for the paired recording |
 | `GET /yt/current` | Same-origin comments panel lookup for the paired queue. |
 | `POST /play` | Send JSON with `url` and optional `startSeconds`, `referer`, `ua`, `quality` (default, best or audio as strings), `action` (play, append or new) and `items` (additional supported recording or video links). A successful response can mean a process started or a duplicate was suppressed. |
-| `POST /yt/prefetch`, `POST /yt/claim` | Prefetch accepts `videoId` and optional `hover`. The player inherits a one-use ticket for the adapter to claim extraction data. |
+| `POST /yt/prefetch`, `POST /yt/claim` | Prefetch accepts `videoId` and optional `hover`. The player inherits a random token for its initial one-use claim and, in predictive mode, a separate one-use claim for the next URL and exact extraction options. Closing the player revokes it. |
 | `GET /yt/comments`, `GET /yt/comments/api` | Render the panel and fetch comments, sorting and reply pages |
 | `POST /yt/seek`, `POST /yt/comments/translate` | Seek the paired player or translate selected text |
 | `GET /hls/master`, `GET /hls/media`, `GET /hls/asset`, `GET /hls/seg` | Serve session-specific playlists, keys/init maps and segments |
@@ -283,7 +307,7 @@ The userscript matches HTTP(S) pages so it can offer per-site controls. Embedded
 | Dragging right plays video instead of audio | [Reinstall the local copy](#3-install-the-userscript), reload the tab and check that the guide shows ↑ for Play. If the drag column is missing, enable gestures in the userscript menu. |
 | Starts at zero | Update both components and reload the page. Use the player button. Check the latest launch in the log for `--start=`. A thumbnail or hovered link has no current-player position. |
 | No prefetch gain | Check `youtube.cache`, `youtube.reason` and `youtube.prefetch` in health, the installed script version, the adapter build and raw options. A cold click, explicit timestamp link or non-watch URL may need fresh extraction. |
-| No comments, chat or translation | Check Edge or Chatterino discovery, whether the video has comments, and the CLI path and provider. Test BlinkTranslate separately. Multiple open players can complicate window matching. |
+| No comments, chat or translation | Check mpv-host.exe, Edge or Chatterino discovery, whether the video has comments, and the CLI path and provider. Test BlinkTranslate separately. Multiple open players can complicate window matching. |
 | Video fails after changing servers | Play the new embed before forwarding. Expired URLs, unsupported manifests and browser-only authentication can require a fresh capture. |
 
 When `youtube.cache` is false, use `youtube.reason` to identify the cause.
@@ -315,7 +339,7 @@ The launcher checks the loopback listener, Deno command line and handler directo
 3. If your sign-in entry still uses VBS, run `.\mpv-handler\install-autostart.bat` once from the checkout to replace it with the PowerShell launcher.
 4. [Update the userscript](#3-install-the-userscript) and reload open tabs. For a 404, check that the checkout includes `userscript\mpv-forwarder.user.js` and that you restarted the intended installation.
 
-For direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. See [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
+For direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. To roll back the native host to the previous egui binary, copy `mpv-handler\mpv-host.egui.bak` back to `mpv-handler\mpv-host.exe`. See [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
 
 ## Development
 

@@ -1,12 +1,30 @@
 # Changelog
 
+- Replace the egui/eframe native host with a consolidated GPUI 0.3.0 implementation (`native-host/`, Rust `1.101.0`), preserving the `mpv-handler\mpv-host.exe` launch contract and keeping `mpv-handler\mpv-host.egui.bak` for rollback.
+- Add per-monitor refresh pacing (`VBlankPacer` via DXGI `WaitForVBlank` + timer fallback) and disable GPUI's default 30 FPS inactive-window throttle (`inactive_frame_interval: None`).
+- Add Chatterino-inspired `#191919` replay styling, circular YouTube avatars, spacer-virtualized variable-height lists, drag/double/triple-click text selection with `Ctrl+C`, clickable timestamp seek toasts, and persisted per-panel sidebar zoom (`70–200%`, 10% steps).
+- Prepare the next queued YouTube video in the final 30 seconds. Follow playlist edits and keep normal yt-dlp fallback.
+- Drive the native sidebar from mpv playback events. Stop repeated YouTube lookups and paused VOD clock requests. Keep paused seeks synchronized.
+
 ## 2.9.3 (unreleased)
 
+- Increase native sidebar wheel travel from 76 to 180 points, blend repeated turns into a single 140 ms animation and enable VSync. [Two-monitor tests](docs/scroll-benchmark.md).
+
+- Reuse parsed Twitch and Kick messages, simplify YouTube comment headers and limit layout updates to edited threads. [Real-video scrolling results](docs/render-benchmark.md).
+
+- Embed Chatterino live Twitch chat alongside mpv, or below it in portrait windows. Keep standalone chat as a fallback.
+
+- Show separate loading indicators for the video and native sidebar. Use matching clock and external-link buttons for replay timestamps and YouTube.
+- Keep comments and replay open after the last video. Increase native YouTube comment text from 13 to 16 points, smooth mouse-wheel scrolling, and add **Jump to latest** to Twitch and Kick replay.
+- Embed stock mpv with native YouTube comments and Twitch or Kick replay on Windows. Drag to resize, press Ctrl+B to toggle chat, or use a tall window to put chat below the video. Edge remains available as a fallback.
+
+- Keep Twitch VOD chat moving across page boundaries using overlapping time ranges and message IDs. Keep recent chat during retries and distinguish rate limits from rejected requests.
+- Toggle message timestamps from the replay header. The bottom status bar is gone.
 - Display global and channel 7TV emotes alongside native Twitch and Kick emotes in VOD replay. Channel aliases take priority over global names.
 
 - Restore the stock mpv controls. Press F8 to view the playlist or g then p to select an entry.
 - Append recordings and clips across YouTube, Twitch, Kick, Reddit and X. Twitch and Kick live channels still launch separately.
-- Show timestamped public Twitch and Kick VOD chat in an Edge panel beside mpv. Live Twitch chat still opens in Chatterino.
+- Show timestamped public Twitch and Kick VOD chat alongside mpv. Live Twitch chat uses Chatterino.
 
 ## 2.9.2 (local builds)
 
