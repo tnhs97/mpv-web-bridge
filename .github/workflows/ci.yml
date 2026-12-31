@@ -6,6 +6,25 @@ on:
   pull_request:
 
 jobs:
+  native-host:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native-host
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install native host toolchain
+        run: rustup toolchain install 1.101.0 --profile minimal
+      - name: Test native host
+        run: cargo +1.101.0 test --locked
+      - name: Build release host
+        run: cargo +1.101.0 build --release --locked
+      - name: Check background launch support without opening a window
+        run: node --input-type=module -e "import { requireBackgroundHost } from '../tools/background-benchmark.mjs'; requireBackgroundHost('target/release')"
+
   verify:
     runs-on: windows-latest
     steps:
@@ -31,7 +50,7 @@ jobs:
       - name: Userscript syntax and offline replay tests
         run: |
           node --check userscript/mpv-forwarder.user.js
-          node --test .agents/skills/fix-stream/scripts/replay.test.mjs
+          node --test tools/background-benchmark.test.mjs .agents/skills/fix-stream/scripts/replay.test.mjs
 
       - name: Rust helpers check (-D warnings)
         shell: pwsh
@@ -42,7 +61,7 @@ jobs:
       - name: PowerShell scripts syntax check
         shell: pwsh
         run: |
-          foreach ($f in @('mpv-handler\tile-windows.ps1', 'mpv-handler\start-bridge.ps1', 'mpv-handler\queue-pipe.ps1')) {
+          foreach ($f in @('tools/compare-hosts.ps1', 'tools/emote-cache.ps1', 'mpv-handler\tile-windows.ps1', 'mpv-handler\start-bridge.ps1', 'mpv-handler\queue-pipe.ps1')) {
             $errors = $null; $tokens = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tokens, [ref]$errors) | Out-Null
             if ($errors.Count -gt 0) {

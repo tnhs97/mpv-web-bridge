@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $manifest = Join-Path $PSScriptRoot 'Cargo.toml'
-cargo +1.101.0 build --release --manifest-path $manifest
+cargo +1.101.0 build --release --locked --manifest-path $manifest
 if ($LASTEXITCODE -ne 0) { throw 'Host build failed' }
 $dest = Join-Path (Split-Path -Parent $PSScriptRoot) 'mpv-handler\mpv-host.exe'
 $backup = Join-Path (Split-Path -Parent $PSScriptRoot) 'mpv-handler\mpv-host.egui.bak'
