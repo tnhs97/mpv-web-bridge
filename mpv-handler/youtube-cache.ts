@@ -101,10 +101,18 @@ type Job = {
   timer?: ReturnType<typeof setTimeout>;
 };
 type Ticket = { key: string; options: string[]; url: string; job: Job; used: boolean };
+type Prediction = {next?: Ticket; retry?: ReturnType<typeof setTimeout>};
+type PlayerEnv = {
+  MPV_YT_TICKET: string;
+  MPV_YT_PORT: string;
+  MPV_YT_FALLBACK: string;
+  MPV_YT_QUEUE?: string;
+};
 
 export class YoutubeCache {
   private jobs = new Map<string, Job>();
   private tickets = new Map<string, Ticket>();
+  private queues = new Map<string, Prediction>();
   private nextSpeculation = 0;
   private busy = 0;
   private options: string[] | null;
@@ -144,7 +152,7 @@ export class YoutubeCache {
     }
   }
 
-  private async extract(id: string, options: string[]): Promise<Result | null> {
+  protected async extract(id: string, options: string[]): Promise<Result | null> {
     this.busy++;
     try {
       const out = await new Deno.Command(this.extractor, {
@@ -226,23 +234,30 @@ export class YoutubeCache {
     }
   }
 
-  launch(id: string, url: string, args: string[], format?: string) {
+  // A queue can start on a VOD, Short or timed link that must be opened
+  // normally. Install the adapter for later entries without rewriting that URL.
+  launch(id: string | null, url: string, args: string[], format?: string, queue = false): PlayerEnv | undefined {
     if (!this.enabled) return;
     const page = new URL(url);
     const timed = page.hash ||
       ["t", "start", "end", "time_continue", "clip"].some((k) =>
         page.searchParams.has(k)
       );
-    if (!this.options || timed || page.pathname !== "/watch") {
-      args.push("--script-opts-append=ytdl_hook-ytdl_path=" + this.extractor);
+    const first = id && this.options && !timed && page.pathname === "/watch";
+    const predict = queue && !format && this.status().prefetch === "watch";
+    if (!first && !predict) {
+      if (id) args.push("--script-opts-append=ytdl_hook-ytdl_path=" + this.extractor);
       return;
     }
     const ticket = crypto.randomUUID();
-    const options = [...this.options];
-    if (format) options[options.indexOf("--format") + 1] = format;
-    const job = this.job(id, true, options)!;
-    this.tickets.set(ticket, { key: JSON.stringify([id, options]), options, url, job, used: false });
-    setTimeout(() => this.tickets.delete(ticket), 35000);
+    if (first && id && this.options) {
+      const options = [...this.options];
+      if (format) options[options.indexOf("--format") + 1] = format;
+      const job = this.job(id, true, options)!;
+      this.tickets.set(ticket, { key: JSON.stringify([id, options]), options, url, job, used: false });
+      setTimeout(() => this.tickets.delete(ticket), 35000);
+    }
+    if (predict) this.queues.set(ticket, {});
     args.push(
       "--script-opts-append=ytdl_hook-ytdl_path=" + this.adapter,
       "--script=" + this.scripts + "\\youtube-retry.lua",
@@ -250,33 +265,65 @@ export class YoutubeCache {
     return {
       MPV_YT_TICKET: ticket,
       MPV_YT_PORT: String(this.port),
-      MPV_YT_FALLBACK: this.fallback,
+      MPV_YT_FALLBACK: !first && id ? this.extractor : this.fallback,
+      ...(predict ? { MPV_YT_QUEUE: "1" } : {}),
     };
+  }
+
+  forget(token: string) {
+    clearTimeout(this.queues.get(token)?.retry);
+    this.queues.delete(token);
+    this.tickets.delete(token);
+  }
+
+  predict(token: string, url: string) {
+    const current = this.queues.get(token);
+    if (!current || !this.options) return;
+    clearTimeout(current.retry);
+    const slot: Prediction = {};
+    this.queues.set(token, slot);
+    const match = /^https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})$/.exec(url);
+    if (!match) return;
+    const options = this.options;
+    const id = match[1];
+    const prepare = () => {
+      if (this.queues.get(token) !== slot) return;
+      const job = this.job(id, false, options);
+      if (job) {
+        slot.next = { key: JSON.stringify([id, options]), options, url, job, used: false };
+      } else {
+        // A foreground extraction or a recent hover has priority.
+        slot.retry = setTimeout(prepare, Math.max(500, this.nextSpeculation - now()));
+      }
+    };
+    prepare();
   }
 
   async claim(req: Request) {
     const key = req.headers.get("x-mpv-ticket") ?? "";
-    const ticket = this.tickets.get(key);
     const length = Number(req.headers.get("content-length"));
-    if (!ticket || req.headers.has("origin") || !length || length > 16384) {
+    if ((!this.tickets.has(key) && !this.queues.has(key)) || req.headers.has("origin") || !length || length > 16384) {
       return new Response(null, { status: 403 });
     }
-    const { key: jobKey, options, url, job } = ticket;
+    const command = await req.text();
+    const next = this.queues.get(key)?.next;
+    const first = this.tickets.get(key);
+    const matches = (t?: Ticket) => t && command === [...t.options, t.url].join("\0");
+    const ticket = matches(next) ? next : matches(first) ? first : undefined;
+    if (!ticket) return new Response(null, { status: 204 });
+    const { key: jobKey, job } = ticket;
     if (ticket.used) {
       // The same mpv process is retrying a failed open. Force a fresh extraction.
       if (this.jobs.get(jobKey) === job) {
         clearTimeout(job.timer);
         this.jobs.delete(jobKey);
       }
-      this.tickets.delete(key);
+      if (first === ticket) this.tickets.delete(key);
       return new Response(null, { status: 204 });
     }
     ticket.used = true;
-    if (await req.text() !== [...options, url].join("\0")) {
-      return new Response(null, { status: 204 });
-    }
     const result = await job.promise;
-    if (!result || !(result.until > now())) {
+    if (!result || !(result.until > now()) || (ticket === next && !result.reusable)) {
       return new Response(null, { status: 204 });
     }
     return new Response(result.data, {

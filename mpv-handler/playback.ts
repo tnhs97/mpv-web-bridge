@@ -56,6 +56,7 @@ export class MpvPipe {
     reject: (error: Error) => void;
   }>();
   private closed = false;
+  onPrediction?: (url: string) => void;
   readonly exited: Promise<void>;
 
   constructor(id: string) {
@@ -93,6 +94,10 @@ export class MpvPipe {
         for (const line of lines) {
           if (!line.trim()) continue;
           const reply = JSON.parse(line);
+          if (reply.event === "property-change" && reply.name === "user-data/bridge/next") {
+            this.onPrediction?.(typeof reply.data === "string" ? reply.data : "");
+            continue;
+          }
           const waiter = this.pending.get(reply.request_id);
           if (!waiter) continue; // unsolicited mpv events
           this.pending.delete(reply.request_id);
@@ -150,15 +155,21 @@ export class MpvPipe {
 
 export class PlaybackQueues {
   private players = new Map<string, MpvPipe | null>();
+  private predictions = new Map<string, (url: string) => void>();
   private destinations = new Set<string>();
   add(id: string, destination = true) {
     this.players.set(id, null);
     if (destination) this.destinations.add(id);
   }
   remove(id: string) {
+    this.predictions.delete(id);
     this.players.get(id)?.close();
     this.players.delete(id);
     this.destinations.delete(id);
+  }
+  watch(id: string, predict: (url: string) => void) {
+    this.predictions.set(id, predict);
+    this.connect(id);
   }
   private connect(id: string) {
     if (!this.players.has(id)) throw Error("Player closed");
@@ -166,6 +177,11 @@ export class PlaybackQueues {
     if (!pipe) {
       pipe = new MpvPipe(id);
       this.players.set(id, pipe);
+      const predict = this.predictions.get(id);
+      if (predict) {
+        pipe.onPrediction = predict;
+        pipe.send([["observe_property", 1, "user-data/bridge/next"]]).catch(() => {});
+      }
       pipe.exited.then(() => {
         if (this.players.get(id) === pipe) this.players.set(id, null);
       });

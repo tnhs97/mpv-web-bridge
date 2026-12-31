@@ -1,4 +1,5 @@
-//! mpv ytdl_hook adapter. Only the launching process inherits a one-use ticket.
+//! mpv ytdl_hook adapter. The player inherits a random token. The bridge
+//! authorizes each exact extraction argument list for a single claim.
 //! The bridge returns the original yt-dlp stdout, never a reconstructed playlist.
 use std::io::{self, Read, Write};
 use std::{env, net::TcpStream, process::Command, time::Duration};

@@ -28,3 +28,41 @@ mp.add_hook("on_after_end_file", 5, function()
         end
     end
 end)
+
+-- Publish one prediction on a boundary or playlist edit. Keep it through
+-- start-file: the adapter claims it before the next file-loaded event.
+if os.getenv("MPV_YT_QUEUE") == "1" then
+    local active, announced = false, nil
+    local function predict()
+        if not active then return end
+        local next_url = ""
+        local remaining = mp.get_property_number("playtime-remaining")
+        if remaining and remaining > 0 and remaining <= 30 and not mp.get_property_bool("pause") then
+            local index = mp.get_property_number("playlist-pos", -1) + 1
+            if index > 0 then
+                next_url = mp.get_property("playlist/" .. index .. "/filename", "")
+            end
+        end
+        if announced ~= next_url then
+            announced = next_url
+            mp.set_property_native("user-data/bridge/next", next_url)
+        end
+    end
+    mp.register_event("start-file", function() active = false end)
+    mp.register_event("end-file", function() active = false end)
+    mp.register_event("file-loaded", function()
+        active = true
+        predict()
+    end)
+    mp.observe_property("playlist", "none", predict)
+    mp.observe_property("pause", "bool", predict)
+    local near = false
+    mp.observe_property("playtime-remaining", "number", function(_, seconds)
+        if not seconds then return end
+        local within = seconds <= 30
+        if near ~= within then
+            near = within
+            predict()
+        end
+    end)
+end
