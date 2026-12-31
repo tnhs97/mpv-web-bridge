@@ -276,7 +276,9 @@ impl Host {
 
         // Ensure sidebar focus handle receives Ctrl+C and zoom shortcuts initially.
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
+        if !background_benchmark() {
+            window.focus(&focus_handle, cx);
+        }
 
         Self {
             live_mode: is_live,
@@ -496,7 +498,7 @@ impl Render for Host {
         self.update_monitor_if_changed();
 
         // Apply fullscreen and media-title updates from mpv properties.
-        if w.is_fullscreen() != self.fullscreen {
+        if !background_benchmark() && w.is_fullscreen() != self.fullscreen {
             w.toggle_fullscreen();
         }
         if let Some(title) = self.pending_title.take() {
@@ -845,9 +847,21 @@ fn main() {
         }
         return;
     }
-    let port = first_arg.parse::<u16>().unwrap();
+    // A legacy host expects a numeric port first and cannot open a window
+    // with this protocol. Require both signals before creating a benchmark UI.
+    let background = background_benchmark();
+    let port = if first_arg == std::hint::black_box("--background-benchmark-v1") {
+        assert!(background);
+        args.next().unwrap()
+    } else {
+        assert!(!background);
+        first_arg
+    }
+    .parse::<u16>()
+    .unwrap();
     let id = args.next().unwrap();
     let live = args.next().map(|flag| {
+        assert!(!background);
         assert_eq!(flag, "--twitch");
         let channel = args.next().unwrap();
         assert!(
@@ -878,7 +892,7 @@ fn main() {
             size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
             cx,
         );
-        let window_bounds = if std::env::var_os("MPV_SCROLL_TRACE").is_none() {
+        let window_bounds = if !background {
             Settings::load()
                 .window_bounds
                 .map(|b| {
@@ -896,6 +910,8 @@ fn main() {
         };
         cx.open_window(
             WindowOptions {
+                focus: !background,
+                show: !background,
                 window_bounds: Some(window_bounds),
                 window_min_size: Some(size(px(540.0), px(320.0))),
                 inactive_frame_interval: None,
@@ -908,6 +924,12 @@ fn main() {
             move |window, cx| cx.new(|cx| Host::new(window, cx, base, id, live)),
         )
         .detach_and_log_err(cx);
-        cx.activate(true);
+        if !background {
+            cx.activate(true);
+        }
     });
+}
+
+fn background_benchmark() -> bool {
+    std::env::var_os("MPV_BACKGROUND_BENCH").as_deref() == Some(std::ffi::OsStr::new("1"))
 }

@@ -1,3 +1,7 @@
+import { Buffer } from "node:buffer";
+
+const BACKGROUND_FLAG = "--background-benchmark-v1";
+
 // mpv stays a direct child of the bridge for queue ownership and reconnection.
 export interface TwitchHostOptions {
   channel: string;
@@ -6,6 +10,7 @@ export interface TwitchHostOptions {
 
 export interface HostOptions {
   twitch?: TwitchHostOptions;
+  background?: boolean;
 }
 
 export interface NativeHost {
@@ -19,6 +24,10 @@ export function buildHostArgs(
   options?: HostOptions,
 ): string[] {
   const args = [String(port), ipc];
+  if (options?.background) {
+    if (options.twitch) throw Error("Background benchmarks cannot launch Chatterino");
+    args.unshift(BACKGROUND_FLAG);
+  }
   const twitch = options?.twitch;
   if (twitch?.channel && twitch.chatterinoExe) {
     args.push("--twitch", twitch.channel, twitch.chatterinoExe);
@@ -45,6 +54,10 @@ export async function openHost(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     if (!(await Deno.stat(exe)).isFile) return null;
+    if (options?.background && !Buffer.from(await Deno.readFile(exe)).includes(BACKGROUND_FLAG)) {
+      log("Benchmark skipped. Native host lacks background support.");
+      return null;
+    }
     child = new Deno.Command(exe, {
       args,
       stdout: "piped",
@@ -87,7 +100,9 @@ export async function openHost(
     try {
       child?.kill();
     } catch { /* already closed */ }
-    if (!(error instanceof Deno.errors.NotFound)) {
+    if (options?.background) {
+      log(`Background benchmark unavailable: ${error}`);
+    } else if (!(error instanceof Deno.errors.NotFound)) {
       log(
         twitch
           ? `Native host unavailable, using standalone Chatterino: ${error}`

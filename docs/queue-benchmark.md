@@ -31,7 +31,7 @@ The request counts cover `/replay/state`, not every IPC message. During playback
 
 ## Repeating the test
 
-Run from the repository root with Node.js, the installed native host, the cache adapter and the portable player. Leave `MPV_YT_PREFETCH` and `MPV_YT_CACHE` at their defaults. The harness opens a muted player on a separate loopback bridge. Each mode starts a new process. Public recordings may expire.
+Run from the repository root with Node.js, the installed native host, the cache adapter and the portable player. Leave `MPV_YT_PREFETCH` and `MPV_YT_CACHE` at their defaults. The harness opens a muted, nonactivating player on a separate loopback bridge. It requires a background-capable native host and skips unsupported builds. Each mode starts a new process. Public recordings may expire.
 
 ```powershell
 node tools/queue-benchmark.mjs youtube

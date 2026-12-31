@@ -37,13 +37,16 @@ async function reboot() {
   await once(watch, "line");
   for (let n = 0; n < 80; n++) {
     try {
-      if ((await fetch(base + "/health")).ok) return;
+      const health = await fetch(base + "/health");
+      if (health.ok && (await health.json()).pid === server.pid) return;
     } catch {}
     await sleep(100);
   }
   throw Error("benchmark bridge not ready");
 }
 (async () => {
+  const { requireBackgroundHost } = await import("../background-benchmark.mjs");
+  requireBackgroundHost();
   const browser = await playwright.chromium.launch({
     channel: "msedge",
     headless: true,

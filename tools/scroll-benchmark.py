@@ -1,14 +1,14 @@
 """Windows, Python with psutil and pywin32, CUA Driver, installed native host."""
-import threading
+import atexit, threading
 import csv, json, os, statistics, subprocess, sys, time
 from pathlib import Path
 import psutil
-import win32api, win32gui, win32process
+import win32api, win32con, win32gui, win32process
 
 mode, screen, file = sys.argv[1:]
 path = Path(file).resolve()
 assert mode in ("youtube", "twitch") and screen in ("wide","tall")
-if path.suffix != ".csv" or any(path.with_suffix(ext).exists() for ext in (".csv",".ready",".ron",".frames",".resources",".start.png",".current.png",".moved.png")):
+if path.suffix != ".csv" or any(path.with_suffix(ext).exists() for ext in (".csv",".cancel",".ready",".ron",".frames",".resources",".start.png",".current.png",".moved.png")):
     raise ValueError("Choose a fresh CSV path")
 portrait = screen == "tall"
 width, height = (720, 1040) if portrait else (1360, 790)
@@ -19,8 +19,25 @@ assert width <= right-left and height <= bottom-top
 x, y = (left+right-width)//2, (top+bottom-height)//2
 path.with_suffix(".ron").write_text('{"width":"388","sidebar":"true","times":"false"}')
 player = subprocess.Popen(["node","tools/render-benchmark.mjs",mode,str(path)],
-                          env=dict(os.environ, MPV_SCROLL_TRACE=str(path)))
+                          env=dict(os.environ, MPV_SCROLL_TRACE=str(path)), creationflags=subprocess.CREATE_NO_WINDOW)
 root = psutil.Process(player.pid)
+cancelled = threading.Event()
+
+def skip(reason):
+    print("Wheel benchmark skipped:", reason, file=sys.stderr)
+    sys.exit(77)
+
+def cancel_trace():
+    cancelled.set()
+    if player.poll() is None:
+        # Let the Node runner quit its own player over IPC on failed background delivery.
+        path.with_suffix(".cancel").touch()
+        try:
+            player.wait(timeout=20)
+        finally:
+            path.with_suffix(".cancel").unlink(missing_ok=True)
+
+atexit.register(cancel_trace)
 def find():
     for p in root.children(recursive=True):
         if p.name().lower() != "mpv-host.exe":
@@ -38,9 +55,9 @@ def cua(tool, args, shot=None):
     cmd = ["cua-driver","call"]
     if shot:
         cmd.extend(["--screenshot-out-file",str(path.with_suffix("."+shot+".png"))])
-    result = subprocess.run(cmd+[tool,json.dumps({**target, **args})],capture_output=True,text=True,encoding="utf-8")
+    result = subprocess.run(cmd+[tool,json.dumps({**target, **args})],capture_output=True,text=True,encoding="utf-8",creationflags=subprocess.CREATE_NO_WINDOW)
     if tool=="scroll" and "background_unavailable" in result.stdout+result.stderr:
-        return "background_unavailable"
+        skip("background scrolling unavailable")
     if result.returncode:
         raise RuntimeError(result.stderr[:350]+result.stdout[:200])
     return result.stdout
@@ -53,10 +70,16 @@ for _ in range(300):
     if target or player.poll()!=None:
         break
     time.sleep(.1)
-assert target
-frame = json.loads(cua("set_window_frame",dict(x=x,y=y,width=width,height=height)))
-if frame["effect"] != "confirmed":
-    raise RuntimeError("CUA could not verify monitor placement")
+if not target:
+    raise RuntimeError("No background host available. Skipping wheel test.")
+hwnd = target["window_id"]
+style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+if not style & win32con.WS_EX_NOACTIVATE or style & win32con.WS_EX_TOPMOST:
+    skip("host is not in background mode")
+flags = win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER | win32con.SWP_NOOWNERZORDER
+win32gui.SetWindowPos(hwnd, 0, x, y, width, height, flags)
+if win32gui.GetWindowRect(hwnd) != (x, y, x + width, y + height):
+    skip("background placement unavailable")
 for _ in range(400):
     if path.with_suffix(".ready").exists() or player.poll()!=None:
         break
@@ -73,7 +96,8 @@ def resources():
         return t.user + t.system
     initial = cpu()
     for _ in range(80):
-        time.sleep(.1)
+        if cancelled.wait(.1):
+            return
         samples.append(process.memory_info().private)
     path.with_suffix(".resources").write_text(json.dumps({
         "core_percent": 100 * (cpu() - initial) / (time.monotonic() - begin),
@@ -85,19 +109,13 @@ sampler.start()
 capture("start")
 first = "down" if mode=="youtube" else "up"
 other = "up" if mode=="youtube" else "down"
-args = dict(direction=first,amount=1,by="line",x=width//2 if portrait else width-160,y=height-160)
-background = cua("scroll",args)
-if background == "background_unavailable":
-    args["delivery_mode"]="foreground"
-elif json.loads(background).get("effect") == "confirmed":
-    time.sleep(.25)
-else:
-    raise RuntimeError("Cannot confirm wheel input")
+args = dict(delivery_mode="background",by="line",x=width//2 if portrait else width-160,y=height-160)
 for i, (direction,n) in enumerate([(first,1),(first,1),(other,1),(other,1)]):
-    if i==0 and "delivery_mode" not in args: continue
     if path.exists(): break
     if i>0: capture("moved" if i==2 else "current")
     result=cua("scroll",{**args,"direction":direction,"amount":n})
+    if json.loads(result).get("effect") != "confirmed":
+        skip("background wheel delivery unconfirmed")
     time.sleep(.25)
 if player.wait(timeout=70) != 0 or not path.exists():
     raise RuntimeError("No valid trace")

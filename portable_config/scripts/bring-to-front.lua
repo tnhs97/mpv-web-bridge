@@ -1,4 +1,5 @@
 -- Only windows launched through the bridge should take keyboard focus.
+if os.getenv("MPV_BACKGROUND_BENCH") == "1" then return end
 if mp.get_opt("bring-to-front") ~= "yes" then return end
 
 -- Keep the temporary --ontop behavior even on builds without LuaJIT.

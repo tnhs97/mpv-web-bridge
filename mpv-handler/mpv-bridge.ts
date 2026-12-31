@@ -405,6 +405,7 @@ export interface BridgeOptions {
 }
 
 export function createBridgeHandler(options: BridgeOptions = {}) {
+  const background = Deno.env.get("MPV_BACKGROUND_BENCH") === "1";
   const port = options.port ?? resolvePort();
   const localBase = `http://${HOST}:${port}`;
   const resolved = resolveMpv();
@@ -427,7 +428,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
     players.delete(id);
   }
   // Only the launcher supplies this list. Verify each pipe's owner before reuse.
-  const reconnect = Promise.all((options.reconnect || "").split(",").map(async pair => {
+  const reconnect = Promise.all((background ? "" : options.reconnect || "").split(",").map(async pair => {
     const match = /^(yt_[a-f0-9]{8}):(\d+)$/.exec(pair);
     if (!match) return;
     const id = match[1];
@@ -681,6 +682,10 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const isTwitchLive = twitchChannel !== null;
         const isKickLive = !isTwitchLive && isKickLiveUrl(url);
         const ytVideoId = !isTwitchLive && !isKickLive ? extractYouTubeVideoId(url) : null;
+        if (background && (isTwitchLive || isKickLive || audioOnly ||
+          !(items ?? [url]).every(item => extractYouTubeVideoId(item) || vodSource(item)))) {
+          return jsonResponse({ ok: false, error: "Background benchmarks require hosted video or replay" }, 400);
+        }
         if (action === "append" && items) {
           await reconnect;
           const pending = queues.append(items);
@@ -689,7 +694,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
             try {
               const count = await pending.done;
               const player = players.get(pending.id);
-              if (player && !player.panel && items.some(vodSource)) {
+              if (!background && player && !player.panel && items.some(vodSource)) {
                 const panel = launchPanel(localBase, null, pending.id, logLine);
                 if (panel) {
                   player.panel = true;
@@ -731,9 +736,10 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const replayPanel = (items ?? [url]).some(vodSource);
         const ytIpcId = ytVideoId || queueTarget || replayPanel ? makeIpcId(queueTarget) : null;
         const sidePanelLaunched = Boolean(liveHost) || chatPid !== null || Boolean(ytVideoId || replayPanel);
-        const playerBaseArgs = sidePanelLaunched
-          ? ["--ontop", "--script-opts=bring-to-front=yes", "--auto-window-resize=no"]
+        const playerBaseArgs = background
+          ? ["--no-ontop", "--focus-on=never", "--no-fullscreen", "--mute=yes", "--script-opts=bring-to-front=no"]
           : ["--ontop", "--script-opts=bring-to-front=yes"];
+        if (sidePanelLaunched) playerBaseArgs.push("--auto-window-resize=no");
         const hostScript = resolveHostScriptPath(scriptDir, mpvDir);
 
         if ((isTwitchLive || isKickLive) && hasStreamlink()) {
@@ -787,9 +793,12 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const args: string[] = [...playerBaseArgs, ...youtubeArgs];
         const directIpcId = ytIpcId ?? (liveHost ? liveIpcId : null);
         const panelHost = ytIpcId && (ytVideoId || replayPanel || items?.some(extractYouTubeVideoId)) && !audioOnly
-          ? await openHost(options.nativeHostDir ?? scriptDir, port, ytIpcId, logLine) : null;
+          ? await openHost(options.nativeHostDir ?? scriptDir, port, ytIpcId, logLine, { background }) : null;
         const host = liveHost ?? panelHost;
         activeHost = host;
+        if (background && (!panelHost || !directIpcId)) {
+          throw new Error("Background benchmark requires the native host");
+        }
         if (directIpcId && !host) {
           args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${directIpcId}`);
         }
@@ -828,7 +837,7 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           stderr: "null",
         }).spawn();
         const mpvPid = child.pid;
-        const ytWinPid = !panelHost && (ytVideoId || replayPanel) && ytIpcId
+        const ytWinPid = !background && !panelHost && (ytVideoId || replayPanel) && ytIpcId
           ? launchPanel(localBase, ytVideoId, ytIpcId, logLine) : null;
         if (ytIpcId) {
           activeYtIpcIds.add(ytIpcId);

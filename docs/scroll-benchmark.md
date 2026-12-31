@@ -19,7 +19,7 @@ Each trace contains two steps away from the initial edge and two back. The host 
 
 ## Repeat
 
-Use an unlocked Windows desktop, Python with psutil and pywin32, CUA Driver, Node and the installed release host. Keep the cursor free during the run. The tool writes a CSV, screenshots and isolated window settings beside the requested output file.
+Use an unlocked Windows desktop, Python with psutil and pywin32, CUA Driver, Node and the installed release host. The results above used the old input method. Current runs use only background wheel delivery to the test window. If placement or delivery fails, skip the run. The tool writes a CSV, screenshots and isolated window settings beside the requested output file.
 
 ```powershell
 .\native-host\install.ps1

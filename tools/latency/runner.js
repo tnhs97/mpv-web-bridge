@@ -73,5 +73,6 @@ Deno.Command = class extends Command {
     return proc;
   }
 };
+Deno.env.set("MPV_BACKGROUND_BENCH", "1");
 const { startBridge } = await import("../../mpv-handler/mpv-bridge.ts");
 startBridge();

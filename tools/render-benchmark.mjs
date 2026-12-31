@@ -1,5 +1,6 @@
 // Run from the project root after installing the release host.
 import { spawn } from "node:child_process";
+import { requireBackgroundHost } from "./background-benchmark.mjs";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
@@ -11,6 +12,9 @@ const [, , mode, file] = process.argv;
 if (!["youtube", "twitch"].includes(mode) || !file || existsSync(file)) {
   throw Error("Use youtube|twitch and a fresh CSV path");
 }
+requireBackgroundHost(process.env.MPV_BENCH_HOST_DIR,
+  process.env.MPV_SCROLL_TRACE ? "MPV_SCROLL_TRACE" : "MPV_RENDER_BENCH");
+const cancel = process.env.MPV_SCROLL_TRACE && resolve(file).replace(/\.csv$/, ".cancel");
 const bridge = spawn("../deno.exe", [
   "eval",
   `
@@ -28,7 +32,7 @@ console.log("port",port);
 ], {
   windowsHide: true,
   stdio: ["ignore", "pipe", "inherit"],
-  env: { ...process.env, MPV_RENDER_BENCH: resolve(file) },
+  env: { ...process.env, MPV_BACKGROUND_BENCH: "1", MPV_RENDER_BENCH: resolve(file) },
 });
 let socket;
 const send = (...command) => socket.write(JSON.stringify({ command }) + "\n");
@@ -71,35 +75,43 @@ try {
     }
   });
   for (let i = 0; i < 600 && !existsSync(file) && socket.writable; i++) {
+    if (cancel && existsSync(cancel)) break;
     await wait(100);
   }
-  await wait(150);
-  const rows = readFileSync(file, "utf8").trim().split("\n").slice(1).map((l) =>
-    l.split(",").map(Number)
-  );
-  if (process.env.MPV_SCROLL_TRACE) {
-    if (!(last - first > 8)) throw Error("Playback did not advance");
-    console.log(mode, file, { first, last });
+  if (cancel && existsSync(cancel)) {
+    process.exitCode = 77;
   } else {
-    const col = (i) => rows.map((r) => r[i]).sort((a, b) => a - b);
-    const pct = (i, p) => col(i)[Math.ceil(rows.length * p) - 1];
-    const span = (i) => [col(i)[0], col(i).at(-1)];
-    console.log(
-      mode,
-      file,
-      JSON.stringify({
-        first,
-        last,
-        n: rows.length,
-        panel_ns: [pct(1, .5), pct(1, .95)],
-        interval_us: [pct(0, .5), pct(0, .95)],
-        rows: span(2),
-        offset: span(3),
-        size: rows[0].slice(4),
-      }),
+    await summarize();
+  }
+  async function summarize() {
+    await wait(150);
+    const rows = readFileSync(file, "utf8").trim().split("\n").slice(1).map((l) =>
+      l.split(",").map(Number)
     );
-    if (!(last - first > 7 && span(3)[1] - span(3)[0] > 100)) {
-      throw Error("Playback or scrolling did not advance");
+    if (process.env.MPV_SCROLL_TRACE) {
+      if (!(last - first > 8)) throw Error("Playback did not advance");
+      console.log(mode, file, { first, last });
+    } else {
+      const col = (i) => rows.map((r) => r[i]).sort((a, b) => a - b);
+      const pct = (i, p) => col(i)[Math.ceil(rows.length * p) - 1];
+      const span = (i) => [col(i)[0], col(i).at(-1)];
+      console.log(
+        mode,
+        file,
+        JSON.stringify({
+          first,
+          last,
+          n: rows.length,
+          panel_ns: [pct(1, .5), pct(1, .95)],
+          interval_us: [pct(0, .5), pct(0, .95)],
+          rows: span(2),
+          offset: span(3),
+          size: rows[0].slice(4),
+        }),
+      );
+      if (!(last - first > 7 && span(3)[1] - span(3)[0] > 100)) {
+        throw Error("Playback or scrolling did not advance");
+      }
     }
   }
 } finally {

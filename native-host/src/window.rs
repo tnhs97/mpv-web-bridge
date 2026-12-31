@@ -149,17 +149,39 @@ impl Video {
                 ),
                 0
             );
-            // Match native-host launch behavior: start always-on-top until
-            // bring-to-front.lua clears `ontop`.
-            SetWindowPos(
-                parent,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            if crate::background_benchmark() {
+                // GPUI created this window hidden. Show it below all other windows
+                // in one operation, without applying a saved maximized placement.
+                let style = GetWindowLongW(parent, GWL_EXSTYLE) | WS_EX_NOACTIVATE as i32;
+                SetWindowLongW(parent, GWL_EXSTYLE, style);
+                assert_ne!(
+                    GetWindowLongW(parent, GWL_EXSTYLE) & WS_EX_NOACTIVATE as i32,
+                    0
+                );
+                assert_ne!(
+                    SetWindowPos(
+                        parent,
+                        HWND_BOTTOM,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    ),
+                    0
+                );
+            } else {
+                // Normal launches stay on top until bring-to-front.lua clears ontop.
+                SetWindowPos(
+                    parent,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
             println!("{}", hwnd as usize as u32);
             let _ = std::io::stdout().flush();
             Self {
@@ -173,6 +195,9 @@ impl Video {
     }
 
     pub fn set_always_on_top(&self, ontop: bool) {
+        if crate::background_benchmark() {
+            return;
+        }
         unsafe {
             SetWindowPos(
                 self.parent,

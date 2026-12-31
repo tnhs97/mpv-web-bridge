@@ -384,3 +384,30 @@ Deno.test("Native replay samples require a valid clock and an established VOD fo
   assertEq(await read("12.4", "yt_missing"), 404);
   assertEq(await read("12.4", "yt_active", {"x-mpv-bridge":"1", origin: "https://example.com"}), 404);
 });
+
+Deno.test("background launches require a compatible host and never fall back to live chat or Edge", async () => {
+  const previous = Deno.env.get("MPV_BACKGROUND_BENCH");
+  const dir = await Deno.makeTempDir();
+  try {
+    Deno.env.set("MPV_BACKGROUND_BENCH", "1");
+    await Deno.writeTextFile(dir + "/mpv-host.exe", "MPV_BACKGROUND_BENCH");
+    const handler = createBridgeHandler({ nativeHostDir: dir, logLine: () => {} });
+    const play = (url: string) => handler(new Request(BASE + "/play", {
+      method: "POST",
+      headers: { "x-mpv-bridge": "1" },
+      body: JSON.stringify({ url }),
+    }));
+    for (const url of ["https://twitch.tv/esl_cs", "https://kick.com/example", "https://example.com/a.mp4"]) {
+      assertEq((await play(url)).status, 400, url);
+    }
+    const result = await play("https://www.twitch.tv/videos/2973002131");
+    assertEq(result.status, 500);
+    assertEq((await result.json()).error, "Error: Background benchmark requires the native host");
+    assertEq(buildHostArgs(123, "yt_test", { background: true })[0], "--background-benchmark-v1");
+    assertEq(buildHostArgs(123, "yt_test")[0], "123");
+  } finally {
+    if (previous === undefined) Deno.env.delete("MPV_BACKGROUND_BENCH");
+    else Deno.env.set("MPV_BACKGROUND_BENCH", previous);
+    await Deno.remove(dir, { recursive: true });
+  }
+});

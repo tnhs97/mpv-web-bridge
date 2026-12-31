@@ -22,14 +22,6 @@ An isolated bridge starts each player and observes playback over IPC. Once the p
 
 [Individual runs](render-benchmark.csv) include one shorter Twitch run with only 185 points of movement. Its cause was unconfirmed. We repeated it and excluded it from the comparison because both baseline runs moved 425 points. The table pools two matched runs per panel per build using nearest-rank percentiles, covering 10,121 redraw intervals. YouTube moved 741–745 points. The Twitch results apply to the shared replay renderer. Kick and embedded live Chatterino were not benchmarked.
 
-## Repeat on the installed build
+## Current runner
 
-Run from the project root with fresh output paths and the sidebar visible. Leave the window size unchanged. Twitch recordings can expire.
-
-```powershell
-.\native-host\install.ps1
-node tools/render-benchmark.mjs youtube "$env:TEMP\render-yt.csv"
-node tools/render-benchmark.mjs twitch "$env:TEMP\render-twitch.csv"
-```
-
-The [runner](../tools/render-benchmark.mjs) sets `MPV_RENDER_BENCH` only on its private bridge process. Normal playback has no automated scrolling or trace output.
+These results used the earlier renderer. The current GPUI build records wheel traces through the [background scroll benchmark](scroll-benchmark.md). Running `tools/render-benchmark.mjs` directly requires a host that supports both background startup and the legacy `MPV_RENDER_BENCH` trace. The runner skips unsupported builds before opening a window.

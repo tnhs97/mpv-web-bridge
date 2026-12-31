@@ -53,7 +53,9 @@ CPU is process CPU time as a percentage of one logical core. Memory is median pr
 
 ## Repeat
 
-Use the Windows setup from the [wheel tests](scroll-benchmark.md) with the Rust 1.101.0 toolchain installed alongside the regular Rust toolchain. Run from the repository root with both displays attached. Allow the test windows to come forward and leave the pointer free.
+Use the Windows setup from the [wheel tests](scroll-benchmark.md) with the Rust 1.101.0 toolchain installed alongside the regular Rust toolchain. Run from the repository root with both displays attached. Both binaries must support background startup. The original egui backup lacks that support, so the default comparison skips before launching either player. Use a compatible baseline with `-BaselineExe` or run the [single-host wheel test](scroll-benchmark.md).
+
+The host starts hidden and appears at the bottom of the window stack without activation. Placement preserves z-order. The runner targets that window for background scrolling and stops if delivery is unavailable or unconfirmed. Keep the historical measurements above separate from runs under these conditions.
 
 ```powershell
 .\tools\compare-hosts.ps1

@@ -170,7 +170,7 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        if std::env::var_os("MPV_SCROLL_TRACE").is_some() {
+        if crate::background_benchmark() || std::env::var_os("MPV_SCROLL_TRACE").is_some() {
             return;
         }
         let Some(path) = Self::settings_path() else {

@@ -8,6 +8,12 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $BaselineExe)) {
     throw "Baseline executable not found at $BaselineExe"
 }
+# Inspect the baseline without executing it. Old egui raises its window on startup.
+$bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $BaselineExe).Path)
+if (-not [Text.Encoding]::ASCII.GetString($bytes).Contains('--background-benchmark-v1')) {
+    Write-Warning 'Comparison skipped. The baseline lacks background launch support.'
+    return
+}
 $before = $env:MPV_BENCH_HOST_DIR
 $runDir = (New-Item -ItemType Directory -Path $OutputDirectory).FullName
 try {
@@ -26,6 +32,10 @@ try {
                 $env:MPV_BENCH_HOST_DIR = Join-Path $runDir $hostName
                 $out = Join-Path $runDir "ui-$hostName-$site-$monitor.csv"
                 python tools/scroll-benchmark.py $site $monitor $out
+                if ($LASTEXITCODE -eq 77) {
+                    Write-Warning 'Comparison skipped. Background wheel delivery unavailable.'
+                    return
+                }
                 if ($LASTEXITCODE) { throw "Check incomplete trace at $out" }
             }
         }

@@ -1,6 +1,7 @@
 // Windows integration benchmark. From repo root: node tools/queue-benchmark.mjs [youtube|vod|reorder|mixed|append]
 // Each run uses a fresh bridge and an ephemeral loopback port. Only that player's pipe is controlled.
 import { spawn } from "node:child_process";
+import { requireBackgroundHost } from "./background-benchmark.mjs";
 import net from "node:net";
 import { createInterface } from "node:readline";
 import { setTimeout as wait } from "node:timers/promises";
@@ -18,6 +19,7 @@ if (mode === "vod" || mode === "mixed") {
     "https://www.twitch.tv/videos/2973002131",
   );
 }
+requireBackgroundHost();
 const deno = spawn("../deno.exe", [
   "eval",
   String.raw`
@@ -38,7 +40,8 @@ const port=server.addr.port;
 const handler=createBridgeHandler({port,activeYtIpcIds:ids,logLine:()=>{}});
 console.log("port",port);
 `,
-], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
+  env: { ...process.env, MPV_BACKGROUND_BENCH: "1" } });
 const t0 = performance.now(), now = () => Math.round(performance.now() - t0);
 const log = (...a) => console.log(now(), ...a);
 let socket,
