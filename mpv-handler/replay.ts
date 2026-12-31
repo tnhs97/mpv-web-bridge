@@ -40,7 +40,6 @@ function kickContent(content: string) {
   };
 }
 type Edge = {
-  cursor: string;
   node: {
     id: string;
     contentOffsetSeconds: number;
@@ -60,13 +59,33 @@ type Recording = {
   video?: { uuid: string };
 };
 
+class ReplayError extends Error {
+  constructor(message: string, readonly minimumDelay = 0) {
+    super(message);
+  }
+}
+
 async function request(url: string, options?: RequestInit) {
   const response = await fetch(url, {
     ...options,
     redirect: "error",
     signal: AbortSignal.timeout(7000),
   });
-  if (!response.ok) throw Error("Chat service returned " + response.status);
+  if (!response.ok) {
+    await response.body?.cancel();
+    const after = response.headers.get("retry-after");
+    const delay = after && /^\d+$/.test(after)
+      ? Number(after) * 1000
+      : after
+      ? Date.parse(after) - Date.now()
+      : 0;
+    throw new ReplayError(
+      response.status === 429
+        ? "Chat rate limited (429)"
+        : "Chat service returned " + response.status,
+      Math.max(response.status === 429 ? 15000 : 0, delay || 0),
+    );
+  }
   return await response.json();
 }
 
@@ -77,14 +96,15 @@ export class Replay {
     return { site: this.vod.site, key: this.vod.channel ?? this.creator };
   }
   private kick?: { channel: number; start: number };
-  private cursor?: string;
+  private coveredFrom = 0;
   private rows: Row[] = [];
   private next = 0;
   private last = -1;
   private loading = false;
   private retry = 0;
+  private failures = 0;
   private error = "";
-  constructor(readonly vod: Vod) {}
+  constructor(readonly vod: Vod, private log?: (message: string) => void) {}
 
   private async twitch(offset: number) {
     const data = await request("https://gql.twitch.tv/gql", {
@@ -97,9 +117,7 @@ export class Replay {
         operationName: "VideoCommentsByOffsetOrCursor",
         variables: {
           videoID: this.vod.id,
-          ...(this.cursor
-            ? { cursor: this.cursor }
-            : { contentOffsetSeconds: offset }),
+          contentOffsetSeconds: offset,
         },
         extensions: {
           persistedQuery: {
@@ -112,14 +130,25 @@ export class Replay {
     });
     const comments = data.data?.video?.comments;
     this.creator = data.data?.video?.creator?.id || this.creator;
-    if (!comments?.edges) throw Error("Twitch chat unavailable");
+    if (!Array.isArray(comments?.edges)) {
+      const errors = JSON.stringify(data.errors ?? []);
+      if (/integrity/i.test(errors)) {
+        throw new ReplayError("Twitch integrity check failed", 30000);
+      }
+      if (/rate.?limit|too many requests/i.test(errors)) {
+        throw new ReplayError("Twitch rate limited chat", 15000);
+      }
+      throw new ReplayError("Twitch chat unavailable", 10000);
+    }
     const edges: Edge[] = comments.edges;
-    this.cursor = comments.pageInfo?.hasNextPage
-      ? edges.at(-1)?.cursor
-      : undefined;
-    this.next = this.cursor
-      ? edges.at(-1)!.node.contentOffsetSeconds
-      : Infinity;
+    // Time lookups overlap. Re-read the boundary second to catch ties,
+    // deduplicate by message ID below and always advance on a dense page.
+    const end = edges.at(-1)?.node.contentOffsetSeconds;
+    this.next = !comments.pageInfo?.hasNextPage
+      ? Infinity
+      : end === undefined
+      ? offset + 5
+      : Math.max(offset + 1, Math.floor(end));
     return edges.map(({ node }) => ({
       at: node.contentOffsetSeconds,
       user: node.commenter?.displayName || "Viewer",
@@ -171,9 +200,10 @@ export class Replay {
   async snapshot(time: number) {
     if (!this.loading && Date.now() >= this.retry) {
       if (this.last < 0 || time < this.last - 1 || time > this.last + 8) {
-        this.rows = [];
-        this.cursor = undefined;
-        this.next = Math.max(0, Math.floor(time) - 3);
+        if (this.last < 0 || time < this.coveredFrom || time > this.next) {
+          this.rows = [];
+          this.coveredFrom = this.next = Math.max(0, Math.floor(time) - 3);
+        }
       }
       this.last = time;
       if (this.next <= time + 2) {
@@ -183,16 +213,34 @@ export class Replay {
           const more = this.vod.site === "Twitch"
             ? await this.twitch(offset)
             : await this.kickPage(offset);
-          this.rows = [
+          const merged = [
             ...new Map([...this.rows, ...more].map((m) => [m.id, m])).values(),
-          ]
-            .sort((a, b) => a.at - b.at).slice(-600);
+          ].sort((a, b) => a.at - b.at);
+          this.rows = merged.slice(-600);
+          if (merged.length > 600) this.coveredFrom = this.rows[0].at;
           this.error = "";
+          this.failures = this.retry = 0;
         } catch (err) {
-          this.error = err instanceof Error
+          const reason = err instanceof ReplayError
             ? err.message
+            : err instanceof Error && err.name === "TimeoutError"
+            ? "Chat request timed out"
+            : err instanceof TypeError
+            ? "Chat connection failed"
             : "Replay unavailable";
-          this.retry = Date.now() + 15000;
+          const delay = Math.max(
+            err instanceof ReplayError ? err.minimumDelay : 0,
+            Math.min(60000, 2000 * 2 ** this.failures++),
+          );
+          this.retry = Date.now() + delay;
+          this.error = this.failures > 1 || err instanceof ReplayError
+            ? reason
+            : "";
+          this.log?.(
+            `${this.vod.site} replay at ${
+              Math.floor(time)
+            }s: ${reason}, retry in ${delay}ms`,
+          );
         } finally {
           this.loading = false;
         }

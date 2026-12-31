@@ -6,7 +6,7 @@
 <style>
 * {box-sizing:border-box}
 body {margin:0;background:#101114;color:#eeeef2;font:14px/1.45 system-ui;display:flex;flex-direction:column;height:100vh}
-header {display:flex;align-items:center;gap:10px;padding:16px;border-bottom:1px solid #34343e;background:#18191e}
+header {display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #34343e;background:#18191e}
 #clock {margin-left:auto;font-variant-numeric:tabular-nums;color:#ddd}
 #site {color:#c6a3ff;font-weight:700}
 main {overflow:auto;flex:1;padding:10px 14px;overflow-wrap:anywhere;scrollbar-width:thin}
@@ -15,18 +15,49 @@ p {margin:0;padding:5px 0}
 .emote img {grid-area:1/1;height:28px;max-width:160px;object-fit:contain}
 .emote img.layer {position:absolute;inset:0;width:100%;height:100%}
 time {color:#a5a7b4;font-size:11px;margin-right:7px;font-variant-numeric:tabular-nums}
-footer {color:#b1b3bf;padding:9px 14px;font-size:12px;border-top:1px solid #282a32}
-button {position:fixed;bottom:46px;align-self:center;padding:9px 17px;border:0;border-radius:22px;background:#e5dcff;color:#211934;cursor:pointer}
+.hide-times time {display:none}
+#timestamps {display:grid;place-items:center;width:32px;height:32px;flex:none;border:0;border-radius:8px;background:transparent;color:#acaeb9;cursor:pointer}
+#timestamps[aria-pressed=true] {background:#362b49;color:#dec3ff}
+#timestamps:hover {background:#44355b;color:white}
+#timestamps:focus-visible {outline:2px solid #dec3ff}
+#timestamps[aria-pressed=true] .slash {display:none}
+#status {color:#b1b3bf;margin:10px 14px 0;font-size:12px}
+#status:empty {display:none}
+#jump {position:fixed;bottom:12px;align-self:center;padding:9px 17px;border:0;border-radius:22px;background:#e5dcff;color:#211934;cursor:pointer}
 </style>
-<header><span id="site">mpv</span><strong>Chat replay</strong><span id="clock">–</span></header>
+<header>
+  <span id="site">mpv</span><strong>Chat replay</strong><span id="clock">–</span>
+  <button id="timestamps" aria-label="Message timestamps" aria-pressed="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/><path class="slash" d="M3 3l18 18"/>
+    </svg>
+  </button>
+</header>
+<div id="status" role="status"></div>
 <main></main>
-<button hidden>Jump to current time</button>
-<footer>Waiting for playback…</footer>
+<button id="jump" hidden>Jump to current time</button>
 <script>
 const ipc = new URLSearchParams(location.search).get("ipc");
 document.title = "Chat replay · " + ipc;
-const main = document.querySelector("main"), jump = document.querySelector("button");
-const statusLine = document.querySelector("footer"), clock = document.querySelector("#clock"), site = document.querySelector("#site");
+const main = document.querySelector("main"), jump = document.querySelector("#jump");
+const statusLine = document.querySelector("#status"), clock = document.querySelector("#clock"), site = document.querySelector("#site");
+const timestamps = document.querySelector("#timestamps");
+const timeKey = "mpv.replay.timestamps";
+function showTimes(visible) {
+  const pinned = jump.hidden;
+  main.classList.toggle("hide-times", !visible);
+  timestamps.setAttribute("aria-pressed", String(visible));
+  timestamps.title = visible ? "Hide message timestamps" : "Show message timestamps";
+  if (pinned) bottom();
+}
+let initialTimes = true;
+try { initialTimes = localStorage.getItem(timeKey) !== "false"; } catch {}
+showTimes(initialTimes);
+timestamps.onclick = () => {
+  const visible = main.classList.contains("hide-times");
+  showTimes(visible);
+  try { localStorage.setItem(timeKey, String(visible)); } catch {}
+};
 const colors = ["#9acbff","#ffad99","#a7e9ba","#efb0ff","#ffe09e","#99e6e0"];
 const stamp = t => new Date(t*1000).toISOString().slice(11,19);
 let current, lastTime = -1, tail, stopped = false;
@@ -116,8 +147,7 @@ function update(state) {
   if (!loading && Date.now() >= nextFetch) loadEmotes(current, generation);
   site.style.color = state.site === "Kick" ? "#82ed8b" : "#c6a3ff";
   clock.textContent = stamp(state.time);
-  statusLine.textContent = state.error ? state.error + " · Retrying…" :
-    state.rows.length ? "Synced to mpv" : "No messages at this time";
+  statusLine.textContent = state.error ? state.error + " · Retrying…" : "";
   const i = state.rows.findIndex(m => m.id === tail);
   if (i < 0 && state.rows.length) main.replaceChildren();
   for (const m of state.rows.slice(i+1)) {
