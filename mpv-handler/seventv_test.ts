@@ -377,3 +377,21 @@ Deno.test("7TV respects MPV_EMOTE_CATALOG_CACHE=0 (memory-only mode)", async () 
     }
   }, false);
 });
+
+Deno.test("7TV pruning leaves unrelated JSON in a shared cache directory alone", async () => {
+  await withTempCatalogCache(async (dir) => {
+    const other = dir + "/settings.json";
+    Deno.writeTextFileSync(other, "{}");
+    Deno.utimeSync(other, 1, 1);
+    for (let i = 0; i < 256; i++) Deno.writeTextFileSync(dir + "/twitch-" + i + ".json", "{}");
+    const original = globalThis.fetch;
+    try {
+      globalThis.fetch = () => Promise.resolve(Response.json({ emotes: [], emote_set: { emotes: [] } }));
+      await emotesFor({ site: "Twitch", key: "900" });
+      assert.equal(Deno.readTextFileSync(other), "{}");
+      assert.equal(catalogCacheStatus().diskEntries, 256);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

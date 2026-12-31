@@ -67,6 +67,7 @@ const KICK_MAP_FRESH_MS = 24 * 3600_000;
 const KICK_MAP_STALE_MS = 30 * 24 * 3600_000;
 const MAX_MEMORY_ENTRIES = 32;
 const MAX_DISK_FILES = 256;
+const CATALOG_FILE = /^(?:global|twitch-\d+|kick-[\w-]+)\.json$/;
 const KICK_MAP_FILE = "kick-channel-map.json";
 const EMOTE_ID_RE = /^[a-zA-Z0-9]{24,26}$/;
 const NUMERIC_ID_RE = /^\d+$/;
@@ -237,7 +238,7 @@ function pruneDiskCatalogs(dir: string) {
     const entries: { path: string; mtime: number }[] = [];
     for (const item of Deno.readDirSync(dir)) {
       if (
-        !item.isFile || !item.name.endsWith(".json") ||
+        !item.isFile || !CATALOG_FILE.test(item.name) ||
         item.name === KICK_MAP_FILE
       ) continue;
       const full = joinPath(dir, item.name);
@@ -567,7 +568,7 @@ export function catalogCacheStatus(): CatalogCacheStatus {
   if (cfg.enabled && cfg.dir) {
     try {
       for (const item of Deno.readDirSync(cfg.dir)) {
-        if (item.isFile && item.name.endsWith(".json")) diskEntries++;
+        if (item.isFile && (CATALOG_FILE.test(item.name) || item.name === KICK_MAP_FILE)) diskEntries++;
       }
     } catch {
       // Directory may not exist yet.
