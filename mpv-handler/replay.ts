@@ -254,7 +254,60 @@ export class Replay {
       rows: this.rows.filter((m) => m.at <= time && m.at >= time - 120).slice(
         -100,
       ),
+      prefetch: buildPrefetch(this.rows, time),
     };
+  }
+}
+
+function buildPrefetch(rows: Row[], time: number) {
+  const nativeMap = new Map<string, { at: number; count: number }>();
+  const tokenMap = new Map<string, { at: number; count: number }>();
+  const upper = time + 30;
+  for (const m of rows) {
+    if (m.at <= time || m.at > upper) continue;
+    if (m.parts) {
+      for (const p of m.parts) {
+        if (typeof p === "string") {
+          addTokens(tokenMap, p, m.at);
+        } else if (p.id) {
+          const prev = nativeMap.get(p.id);
+          if (prev) {
+            if (m.at < prev.at) prev.at = m.at;
+            prev.count++;
+          } else {
+            nativeMap.set(p.id, { at: m.at, count: 1 });
+          }
+        }
+      }
+    } else {
+      addTokens(tokenMap, m.text, m.at);
+    }
+  }
+  const native = [...nativeMap.entries()]
+    .map(([id, info]) => ({ id, at: info.at, count: info.count }))
+    .sort((a, b) => a.at - b.at || b.count - a.count || a.id.localeCompare(b.id))
+    .slice(0, 100);
+  const tokens = [...tokenMap.entries()]
+    .map(([text, info]) => ({ text, at: info.at, count: info.count }))
+    .sort((a, b) => a.at - b.at || b.count - a.count || a.text.localeCompare(b.text))
+    .slice(0, 200);
+  return { native, tokens };
+}
+
+function addTokens(
+  map: Map<string, { at: number; count: number }>,
+  text: string,
+  at: number,
+) {
+  for (const raw of text.split(/\s+/)) {
+    if (!raw || raw.length > 64) continue;
+    const prev = map.get(raw);
+    if (prev) {
+      if (at < prev.at) prev.at = at;
+      prev.count++;
+    } else {
+      map.set(raw, { at, count: 1 });
+    }
   }
 }
 

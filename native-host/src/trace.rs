@@ -41,13 +41,13 @@ impl Run {
         y: f32,
         width: f32,
         height: f32,
-    ) {
+    ) -> bool {
         if !self.initialized {
             self.initialized = true;
             self.path = std::env::var_os("MPV_SCROLL_TRACE").map(PathBuf::from);
         }
         let Some(path) = self.path.as_ref() else {
-            return;
+            return false;
         };
         self.last = Some(start);
         if !self.ready {
@@ -55,7 +55,7 @@ impl Run {
                 || rows < 5
                 || self.warmup.get_or_insert(start).elapsed() < Duration::from_secs(4)
             {
-                return;
+                return false;
             }
             self.ready = true;
             self.trace
@@ -77,6 +77,8 @@ impl Run {
                 let _ = std::io::Write::write_all(&mut f, self.trace.as_bytes());
             }
             self.path = None;
+            return true;
         }
+        false
     }
 }

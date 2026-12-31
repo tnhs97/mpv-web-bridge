@@ -1,5 +1,7 @@
+use crate::emote_cache::EmoteCacheConfig;
 use crate::emotes::{
-    emote_display_width, hint_display_width, EmoteLookup, Emotes, Message, Segment,
+    emote_display_width, hint_display_width, EmoteLookup, Emotes, FetchMode, FetchPriority,
+    Message, Segment,
 };
 use crate::header::{action_button, Icon};
 use crate::measure::{scrollbar_track, HeightTable, MeasureHeight};
@@ -15,11 +17,15 @@ use gpui::{
     ScrollHandle, StatefulInteractiveElement, Styled, Window,
 };
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 const MAX_ROWS: usize = 300;
 const OVERSCAN_PX: f32 = 240.0;
+const IMMINENT_DECODE_WINDOW_SECS: f64 = 8.0;
+const NEAR_VIEWPORT_PREFETCH_ROWS: usize = 12;
+const FREQUENT_MIN_OCCURRENCES: u32 = 3;
+const MAX_FREQUENT_PREFETCH: usize = 16;
 
 pub struct Replay {
     pub times: bool,
@@ -35,6 +41,9 @@ pub struct Replay {
     epoch: u64,
     selection: SelectionManager,
     last_viewport_h: f32,
+    last_catalog_revision: Option<String>,
+    last_prefetch: Value,
+    emote_freq: HashMap<String, (&'static str, u32)>,
 }
 
 struct Row {
@@ -65,7 +74,20 @@ pub fn stamp(s: u64) -> String {
 }
 
 impl Replay {
+    #[allow(dead_code)]
     pub fn new(times: bool, selection: SelectionManager) -> Self {
+        Self::with_cache_config(
+            times,
+            selection,
+            EmoteCacheConfig::from_settings_and_env(&Default::default()),
+        )
+    }
+
+    pub fn with_cache_config(
+        times: bool,
+        selection: SelectionManager,
+        cache_config: EmoteCacheConfig,
+    ) -> Self {
         Self {
             times,
             scroll: ScrollHandle::new(),
@@ -73,13 +95,16 @@ impl Replay {
             reading: false,
             state: Value::Null,
             rows: VecDeque::new(),
-            emotes: Emotes::default(),
+            emotes: Emotes::with_config(cache_config),
             heights: HeightTable::default(),
             last_layout_key: None,
             next_owner_id: 100_000,
             epoch: 0,
             selection,
             last_viewport_h: 600.0,
+            last_catalog_revision: None,
+            last_prefetch: Value::Null,
+            emote_freq: HashMap::new(),
         }
     }
 
@@ -97,12 +122,22 @@ impl Replay {
 
     pub fn catalog(&mut self, id: String, data: Value) {
         if self.state["id"] == id {
+            let rev = data
+                .get("revision")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            if rev.is_some() && rev == self.last_catalog_revision {
+                return;
+            }
+            self.last_catalog_revision = rev;
             self.emotes.set_catalog(&data);
-            let site = self.state["site"].as_str().unwrap_or_default();
+            let site = self.state["site"].as_str().unwrap_or_default().to_owned();
             for row in &mut self.rows {
-                row.message = self.emotes.prepare(&row.source, site);
+                row.message = self.emotes.prepare(&row.source, &site);
             }
             self.last_layout_key = None;
+            let t = self.state["time"].as_f64().unwrap_or_default();
+            self.schedule_upcoming_prefetch(&site, t);
         }
     }
 
@@ -110,11 +145,16 @@ impl Replay {
         let t = v["time"].as_f64().unwrap_or_default();
         let delta = t - self.state["time"].as_f64().unwrap_or_default();
         let changed = v["id"] != self.state["id"];
+        let seeked = !changed && !(-1.0..=8.0).contains(&delta);
         if changed {
-            self.emotes.set_catalog(&Value::Null);
-            self.emotes.clear_cache();
+            self.emotes.on_recording_switch();
+            self.last_catalog_revision = None;
+            self.last_prefetch = Value::Null;
+            self.emote_freq.clear();
+        } else if seeked {
+            self.emotes.cancel_prefetch();
         }
-        if changed || !(-1.0..=8.0).contains(&delta) {
+        if changed || seeked {
             self.reading = false;
             self.offset = 0.0;
             self.rows.clear();
@@ -122,18 +162,22 @@ impl Replay {
             self.selection.clear();
             self.epoch += 1;
         }
+        let site = v["site"].as_str().unwrap_or_default().to_owned();
         if let Some(rows) = v["rows"].as_array() {
             let start = self
                 .rows
                 .back()
                 .and_then(|last| rows.iter().position(|r| r["id"] == last.source["id"]))
                 .map_or(0, |i| i + 1);
-            let site = v["site"].as_str().unwrap_or_default();
             for r in &rows[start..] {
                 let owner_id = self.next_owner_id;
                 self.next_owner_id += 1;
-                self.rows
-                    .push_back(Row::new(owner_id, r.clone(), &self.emotes, site));
+                let row = Row::new(owner_id, r.clone(), &self.emotes, &site);
+                self.tally_row_emotes(&row.message);
+                self.rows.push_back(row);
+            }
+            if !self.rows.is_empty() {
+                self.emotes.record_first_message();
             }
             if self.rows.len() > MAX_ROWS {
                 let excess = self.rows.len() - MAX_ROWS;
@@ -146,7 +190,145 @@ impl Replay {
                 }
             }
         }
+        self.last_prefetch = v.get("prefetch").cloned().unwrap_or(Value::Null);
         self.state = v;
+        if !site.is_empty() {
+            self.schedule_upcoming_prefetch(&site, t);
+        }
+    }
+
+    fn tally_row_emotes(&mut self, msg: &Message) {
+        if self.emote_freq.len() >= 512 {
+            return;
+        }
+        for seg in &msg.0 {
+            if let Segment::Emote(stack) = seg {
+                let entry = self
+                    .emote_freq
+                    .entry(stack.base.url.clone())
+                    .or_insert((stack.base.provider, 0));
+                entry.1 = entry.1.saturating_add(1);
+                for ov in &stack.overlays {
+                    let oentry = self
+                        .emote_freq
+                        .entry(ov.url.clone())
+                        .or_insert((ov.provider, 0));
+                    oentry.1 = oentry.1.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn schedule_upcoming_prefetch(&mut self, site: &str, now_time: f64) {
+        if !self.emotes.prefetch_enabled() {
+            return;
+        }
+        let lookahead = self.emotes.prefetch_lookahead_secs() as f64;
+        let mut imminent: Vec<(f64, String, &'static str, FetchMode)> = Vec::new();
+
+        if let Some(native_arr) = self.last_prefetch.get("native").and_then(|v| v.as_array()) {
+            for item in native_arr {
+                let at = item.get("at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let dt = at - now_time;
+                if dt <= 0.0 || dt > lookahead {
+                    continue;
+                }
+                let Some((provider, url)) = Emotes::resolve_native_url(site, item.get("id")) else {
+                    continue;
+                };
+                let count = item.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                if self.emote_freq.len() < 512 || self.emote_freq.contains_key(&url) {
+                    let e = self.emote_freq.entry(url.clone()).or_insert((provider, 0));
+                    e.1 = e.1.saturating_add(count);
+                }
+                let mode = if dt <= IMMINENT_DECODE_WINDOW_SECS {
+                    FetchMode::Decode
+                } else {
+                    FetchMode::WarmDiskOnly
+                };
+                imminent.push((dt, url, provider, mode));
+            }
+        }
+
+        if let Some(tokens_arr) = self.last_prefetch.get("tokens").and_then(|v| v.as_array()) {
+            for item in tokens_arr {
+                let at = item.get("at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let dt = at - now_time;
+                if dt <= 0.0 || dt > lookahead {
+                    continue;
+                }
+                let Some(tok) = item.get("text").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(url) = self.emotes.catalog_url(tok).map(str::to_owned) else {
+                    continue;
+                };
+                let count = item.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                if self.emote_freq.len() < 512 || self.emote_freq.contains_key(&url) {
+                    let e = self.emote_freq.entry(url.clone()).or_insert(("7TV", 0));
+                    e.1 = e.1.saturating_add(count);
+                }
+                let mode = if dt <= IMMINENT_DECODE_WINDOW_SECS {
+                    FetchMode::Decode
+                } else {
+                    FetchMode::WarmDiskOnly
+                };
+                imminent.push((dt, url, "7TV", mode));
+            }
+        }
+
+        imminent.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, url, provider, mode) in imminent {
+            self.emotes
+                .prefetch(&url, provider, FetchPriority::Imminent, mode);
+        }
+
+        // Tier 4: frequently recurring emotes in the active recording (disk-warm only).
+        let mut frequent: Vec<(u32, String, &'static str)> = self
+            .emote_freq
+            .iter()
+            .filter(|(_, (_, c))| *c >= FREQUENT_MIN_OCCURRENCES)
+            .map(|(u, (p, c))| (*c, u.clone(), *p))
+            .collect();
+        frequent.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, url, provider) in frequent.into_iter().take(MAX_FREQUENT_PREFETCH) {
+            self.emotes.prefetch(
+                &url,
+                provider,
+                FetchPriority::Frequent,
+                FetchMode::WarmDiskOnly,
+            );
+        }
+    }
+
+    fn prefetch_near_viewport(&mut self, start: usize, end: usize) {
+        if !self.emotes.prefetch_enabled() || self.rows.is_empty() {
+            return;
+        }
+        let pre_start = start.saturating_sub(NEAR_VIEWPORT_PREFETCH_ROWS);
+        let post_end = (end + NEAR_VIEWPORT_PREFETCH_ROWS).min(self.rows.len());
+        let mut specs: Vec<(String, &'static str)> = Vec::new();
+        for idx in (pre_start..start).chain(end..post_end) {
+            let Some(row) = self.rows.get(idx) else {
+                continue;
+            };
+            for seg in &row.message.0 {
+                if let Segment::Emote(stack) = seg {
+                    specs.push((stack.base.url.clone(), stack.base.provider));
+                    for ov in &stack.overlays {
+                        specs.push((ov.url.clone(), ov.provider));
+                    }
+                }
+            }
+        }
+        for (url, provider) in specs {
+            self.emotes.prefetch(
+                &url,
+                provider,
+                FetchPriority::NearViewport,
+                FetchMode::Decode,
+            );
+        }
     }
 
     /// Anchor current reading position before zoom change and restore after invalidation.
@@ -239,7 +421,12 @@ impl Replay {
             self.heights
                 .visible_range(self.offset, viewport_h, OVERSCAN_PX);
 
+        self.prefetch_near_viewport(start, end);
+
         let mut min_next_delay_ms: Option<u64> = None;
+        let mut visible_ready_count: u64 = 0;
+        let mut visible_placeholder_count: u64 = 0;
+        let mut saw_animated_frame = false;
         let colors = [accent, 0x76dcf2, 0xf39fbb, 0x86dcbf, 0xf6c885];
         let mut list_content = div().w_full().flex().flex_col();
 
@@ -308,7 +495,17 @@ impl Replay {
                             }
                         }
                         Segment::Emote(stack) => {
-                            let base_lookup = self.emotes.lookup(&stack.base.url, elapsed_ms, true);
+                            let req_prio = if is_visible_rough {
+                                FetchPriority::Visible
+                            } else {
+                                FetchPriority::NearViewport
+                            };
+                            let base_lookup = self.emotes.lookup_with_priority(
+                                &stack.base.url,
+                                stack.base.provider,
+                                elapsed_ms,
+                                Some(req_prio),
+                            );
                             let box_h = z.emote_height();
                             match base_lookup {
                                 EmoteLookup::Ready {
@@ -319,6 +516,10 @@ impl Replay {
                                 } => {
                                     let box_w = emote_display_width(img_size, z.scale);
                                     if is_visible_rough {
+                                        visible_ready_count += 1;
+                                        if next_delay_ms.is_some() {
+                                            saw_animated_frame = true;
+                                        }
                                         merge_min_delay(&mut min_next_delay_ms, next_delay_ms);
                                     }
                                     let mut overlays_ready: Vec<(Arc<RenderImage>, [u32; 2])> =
@@ -328,7 +529,12 @@ impl Replay {
                                         stack.base.name, stack.base.provider
                                     )];
                                     for ov in &stack.overlays {
-                                        match self.emotes.lookup(&ov.url, elapsed_ms, true) {
+                                        match self.emotes.lookup_with_priority(
+                                            &ov.url,
+                                            ov.provider,
+                                            elapsed_ms,
+                                            Some(req_prio),
+                                        ) {
                                             EmoteLookup::Ready {
                                                 image: ov_img,
                                                 size: ov_size,
@@ -428,6 +634,9 @@ impl Replay {
                                     }
                                 }
                                 EmoteLookup::Loading | EmoteLookup::Unfetched => {
+                                    if is_visible_rough {
+                                        visible_placeholder_count += 1;
+                                    }
                                     let w = hint_display_width(stack.base.hint_width, z.scale);
                                     line = line.child(
                                         div()
@@ -451,6 +660,12 @@ impl Replay {
         if bottom_spacer > 0.0 {
             list_content = list_content.child(div().w_full().h(px(bottom_spacer)).flex_shrink_0());
         }
+
+        if saw_animated_frame {
+            self.emotes.record_animated_frame();
+        }
+        self.emotes
+            .record_render_pass(visible_ready_count, visible_placeholder_count);
 
         // Scroll header
         let header = div()
@@ -656,5 +871,55 @@ mod tests {
         assert_eq!(r.rows.len(), 3);
         r.update(json!({"id":"a","time":1,"rows":[{"id":"one"}]}));
         assert_eq!(r.rows.len(), 1);
+    }
+
+    #[test]
+    fn catalog_refresh_handles_renamed_removed_and_replaced_emotes_and_never_leaks_prefetch() {
+        let sel = SelectionManager::default();
+        let mut r = Replay::new(false, sel);
+        r.update(json!({
+            "id": "vod1",
+            "site": "Twitch",
+            "time": 100.0,
+            "rows": [{"id": "m1", "text": "OldName SameName", "user": "u", "at": 100.0}],
+            "prefetch": {
+                "native": [],
+                "tokens": [{"text": "FutureOnly", "at": 110.0, "count": 2}]
+            }
+        }));
+        // Future prefetch tokens must NEVER appear in rendered rows!
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!(r.rows[0].message.plain(), Some("OldName SameName"));
+
+        // Initial catalog: OldName -> id1, SameName -> id2.
+        r.catalog(
+            "vod1".into(),
+            json!({
+                "revision": "rev1",
+                "emotes": [
+                    {"name": "OldName", "id": "0123456789abcdef01234567"},
+                    {"name": "SameName", "id": "111111111111111111111111"}
+                ]
+            }),
+        );
+        assert!(r.rows[0].message.plain().is_none());
+
+        // Refreshed catalog: OldName removed, SameName replaced with id3!
+        r.catalog(
+            "vod1".into(),
+            json!({
+                "revision": "rev2",
+                "emotes": [
+                    {"name": "NewName", "id": "0123456789abcdef01234567"},
+                    {"name": "SameName", "id": "222222222222222222222222"}
+                ]
+            }),
+        );
+        let segs = &r.rows[0].message.0;
+        assert!(matches!(&segs[0], Segment::Text(t) if t.contains("OldName")));
+        assert!(segs.iter().any(|s| matches!(
+            s,
+            Segment::Emote(st) if st.base.name == "SameName" && st.base.url.contains("222222222222222222222222")
+        )));
     }
 }

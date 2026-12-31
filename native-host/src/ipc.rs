@@ -148,7 +148,7 @@ pub(crate) fn follow(base: String, id: String, signal: Notify, events: mpsc::Rec
     else {
         return;
     };
-    let (done, results) = mpsc::channel::<(u64, bool)>();
+    let (done, results) = mpsc::channel::<(u64, bool, bool)>();
     let mut synced = None;
     let mut vod = String::new();
     let mut refresh = Instant::now();
@@ -178,9 +178,14 @@ pub(crate) fn follow(base: String, id: String, signal: Notify, events: mpsc::Rec
         } else if vod.is_empty() || (at.is_some() && at == last_time) {
             continue;
         }
-        while let Ok((generation, again)) = results.try_recv() {
-            if generation == gen && !again {
-                refresh = Instant::now() + Duration::from_secs(900);
+        while let Ok((generation, again, refreshing)) = results.try_recv() {
+            if generation == gen {
+                if refreshing {
+                    // SWR background refresh in Deno bridge: re-check shortly to apply updates.
+                    refresh = Instant::now() + Duration::from_secs(3);
+                } else if !again {
+                    refresh = Instant::now() + Duration::from_secs(900);
+                }
             }
         }
         let path = state_path(&id, &vod, changed, at);
@@ -228,7 +233,7 @@ pub(crate) fn follow(base: String, id: String, signal: Notify, events: mpsc::Rec
                     .and_then(|r| r.error_for_status()?.json::<Value>())
                 {
                     if gen == signal.generation.load(Ordering::SeqCst) {
-                        let _ = done.send((gen, data["retry"] == true));
+                        let _ = done.send((gen, data["retry"] == true, data["refreshing"] == true));
                         let _ = signal.send(Event::Catalog(vod, data));
                     }
                 }

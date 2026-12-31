@@ -33,6 +33,36 @@ pub struct SavedBounds {
     pub maximized: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmoteCacheSettings {
+    pub enabled: bool,
+    pub chatterino_enabled: bool,
+    pub max_size_mib: u64,
+    pub max_age_days: u64,
+    pub prefetch_enabled: bool,
+    pub prefetch_lookahead_secs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chatterino_cache_dir: Option<String>,
+}
+
+impl Default for EmoteCacheSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            chatterino_enabled: true,
+            max_size_mib: 512,
+            max_age_days: 30,
+            prefetch_enabled: true,
+            prefetch_lookahead_secs: 25,
+            cache_dir: None,
+            chatterino_cache_dir: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -44,6 +74,8 @@ pub struct Settings {
     pub replay_zoom: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<SavedBounds>,
+    #[serde(default)]
+    pub emote_cache: EmoteCacheSettings,
 }
 
 impl Default for Settings {
@@ -56,6 +88,7 @@ impl Default for Settings {
             comments_zoom: DEFAULT_ZOOM,
             replay_zoom: DEFAULT_ZOOM,
             window_bounds: None,
+            emote_cache: EmoteCacheSettings::default(),
         }
     }
 }
@@ -123,6 +156,14 @@ impl Settings {
                 {
                     s.window_bounds = Some(b);
                 }
+            }
+        }
+        if let Some(ec) = val.get("emote_cache") {
+            if let Ok(mut parsed) = serde_json::from_value::<EmoteCacheSettings>(ec.clone()) {
+                parsed.max_size_mib = parsed.max_size_mib.clamp(16, 8192);
+                parsed.max_age_days = parsed.max_age_days.clamp(1, 365);
+                parsed.prefetch_lookahead_secs = parsed.prefetch_lookahead_secs.clamp(5, 60);
+                s.emote_cache = parsed;
             }
         }
         s

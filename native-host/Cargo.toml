@@ -19,6 +19,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_JobObjects",
     "Win32_Security",
     "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
 ] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -27,8 +28,11 @@ windows = { version = "0.62", features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 image = { version = "0.25", default-features = false, features = ["gif", "webp", "png", "jpeg"] }
+zenavif = "0.2"
 
 [profile.dev]
 debug = 0

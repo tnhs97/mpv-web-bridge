@@ -10,7 +10,7 @@ import {
 import { blinkExecutable, isNonEnglish, translateComment } from "./comment-translation.ts";
 import { PlaybackQueues, queueUrls } from "./playback.ts";
 import { companion, Replay, vodSource } from "./replay.ts";
-import { emotesFor } from "./seventv.ts";
+import { catalogCacheStatus, emotesFor } from "./seventv.ts";
 import { YoutubeCache } from "./youtube-cache.ts";
 import { type NativeHost, openHost } from "./native-host.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
@@ -444,7 +444,15 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
     const { pathname } = reqUrl;
 
     if (req.method === "GET" && pathname === "/health") {
-      return jsonResponse({ ok: true, version: BRIDGE_VERSION, pid: Deno.pid, mpv: mpvExe, exists: fileExists(mpvExe), youtube: youtube.status() });
+      return jsonResponse({
+        ok: true,
+        version: BRIDGE_VERSION,
+        pid: Deno.pid,
+        mpv: mpvExe,
+        exists: fileExists(mpvExe),
+        youtube: youtube.status(),
+        emoteCatalogCache: catalogCacheStatus(),
+      });
     }
 
     // Allow upgrading the userscript locally, including before a GitHub release.

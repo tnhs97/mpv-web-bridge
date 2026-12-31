@@ -152,7 +152,7 @@ Scroll up in Twitch or Kick replay to read earlier messages. **Jump to latest** 
 
 With comments or replay, mpv holds the last frame when the queue ends so you can keep reading. Press **Q** or close the window when you're done. Earlier queue entries still advance automatically.
 
-The panel renders native Twitch and Kick emotes plus global and channel 7TV emotes, including aliases, animation and zero-width overlays. Hover for the name and provider. The bridge uses public APIs without Firefox cookies and caches the current sets for 15 minutes. The panel loads images from the providers' CDNs. Older recordings can show different emotes if the channel changed its set. Missing images fall back to text.
+The panel renders native Twitch and Kick emotes plus global and channel 7TV emotes, including aliases, animation and zero-width overlays. Hover for the name and provider. The bridge uses public APIs without Firefox cookies and persists 7TV catalogs (`%LOCALAPPDATA%\mpv-web-bridge\cache\catalogs\`) with a 15-minute stale-while-revalidate window and bounded offline fallback. The native host caches emote images across a bounded 64 MiB RAM/GPU cache, a sharded persistent disk cache (`%LOCALAPPDATA%\mpv-web-bridge\cache\emotes\`, default 512 MiB / 30 days LRU), and optional read-only Chatterino cache reuse (`chatterino\Cache`), plus 25-second predictive prefetching from buffered replay messages. See [emote cache benchmarks and architecture](docs/emote-cache-benchmark.md). Missing images fall back to text.
 
 ### Finding the button
 
@@ -239,6 +239,19 @@ Set environment variables before starting the bridge. Defaults apply when unset.
 | `BLINK_TRANSLATE_EXE` | Automatic | The bridge checks this override, `PATH`, `BlinkTranslate\blink-translate.exe` beside mpv, then `%USERPROFILE%\Documents\softs\BlinkTranslate\blink-translate.exe`. The first existing file wins. |
 | `MPV_BRIDGE_DEBUG_LOG` | Off | `1` logs full URLs, which may contain signed tokens. |
 | `MPV_BRIDGE_PORT` | `47832` | Stop the old instance first. Set a port from 1 to 65535, edit `BRIDGE_ORIGIN` in the userscript and reinstall it. Use the new port for local links and recheck the edit after updates. |
+| `MPV_EMOTE_CACHE` | `1` (enabled) | `0` disables the native persistent emote disk cache (in-memory RAM cache remains active). Override location, size and age with `MPV_EMOTE_CACHE_DIR`, `MPV_EMOTE_CACHE_MAX_MB` (default `512`) and `MPV_EMOTE_CACHE_MAX_AGE_DAYS` (default `30`). |
+| `MPV_CHATTERINO_CACHE` | `1` (enabled) | `0` disables optional read-only Chatterino cache lookup (`MPV_CHATTERINO_CACHE_DIR` overrides discovery). Chatterino's cache is never modified; supports both Chatterino2 WebP/PNG/GIF and Chatterino7 static/animated AVIF (`2x`/`4x`/`3x`). |
+| `MPV_EMOTE_PREFETCH` | `1` (enabled) | `0` disables predictive VOD emote prefetching (`MPV_EMOTE_PREFETCH_SECS`, default `25`, range `5–60`). |
+| `MPV_EMOTE_CATALOG_CACHE` | `1` (enabled) | `0` disables persistent Deno 7TV catalog caching (`MPV_EMOTE_CATALOG_CACHE_DIR` overrides `%LOCALAPPDATA%\mpv-web-bridge\cache\catalogs`). |
+| `MPV_EMOTE_DIAG` | Off | Optional JSON output path (or `stderr`) for opt-in emote cache and startup timeline diagnostics. |
+
+Inspect or clear only the native emote and catalog caches without touching Chatterino:
+
+```powershell
+.\tools\emote-cache.ps1 -Action stats
+.\tools\emote-cache.ps1 -Action clear
+.\mpv-handler\mpv-host.exe --cache-stats
+```
 
 For hover only, [stop the current bridge](#update-stop-or-roll-back) and run both commands in the same PowerShell session. Set user-level variables for sign-in startup.
 
@@ -339,7 +352,7 @@ The launcher checks the loopback listener, Deno command line and handler directo
 3. If your sign-in entry still uses VBS, run `.\mpv-handler\install-autostart.bat` once from the checkout to replace it with the PowerShell launcher.
 4. [Update the userscript](#3-install-the-userscript) and reload open tabs. For a 404, check that the checkout includes `userscript\mpv-forwarder.user.js` and that you restarted the intended installation.
 
-For direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. To roll back the native host to the previous egui binary, copy `mpv-handler\mpv-host.egui.bak` back to `mpv-handler\mpv-host.exe`. See [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
+For direct yt-dlp playback, set `MPV_YT_CACHE=0` and restart. To roll back the native host to the pre-emote-cache GPUI build, copy `mpv-handler\mpv-host.pre-emote-cache.bak` back to `mpv-handler\mpv-host.exe` (or `mpv-handler\mpv-host.egui.bak` for the earlier egui host). See [rollback instructions](docs/youtube-startup.md#setup-and-rollback) for restoring the earlier files.
 
 ## Development
 

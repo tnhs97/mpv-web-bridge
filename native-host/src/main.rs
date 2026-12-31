@@ -2,6 +2,7 @@
 mod chat_job;
 mod chatterino;
 mod comments;
+mod emote_cache;
 mod emotes;
 mod frame_trace;
 mod header;
@@ -121,7 +122,10 @@ impl Host {
             let _ = wake_for_pacer.try_send(WakeSignal::VBlank);
         });
 
-        let mut replay = replay::Replay::new(settings.times, selection.clone());
+        let cache_config =
+            emote_cache::EmoteCacheConfig::from_settings_and_env(&settings.emote_cache);
+        let mut replay =
+            replay::Replay::with_cache_config(settings.times, selection.clone(), cache_config);
         let wake_for_emotes = wake_tx.clone();
         replay.set_emote_wake(Arc::new(move || {
             let _ = wake_for_emotes.try_send(WakeSignal::Emote);
@@ -324,6 +328,7 @@ impl Host {
             }
             Event::Ready => self.opening = false,
             Event::Exit => {
+                self.replay.emotes.write_diag_if_enabled();
                 self.save_settings();
                 cx.quit();
                 return;
@@ -798,8 +803,12 @@ impl Render for Host {
             .comments
             .as_ref()
             .map_or_else(|| self.replay.metrics(), |c| c.metrics());
-        self.trace
-            .record(render_start, !self.opening, count, y, sw - 24.0, sh - 24.0);
+        if self
+            .trace
+            .record(render_start, !self.opening, count, y, sw - 24.0, sh - 24.0)
+        {
+            self.replay.emotes.write_diag_if_enabled();
+        }
         if self.trace_enabled && !self.opening && count >= 5 && !self.wheel.active() {
             self.schedule_wake(Duration::from_millis(100), cx);
         }
@@ -810,7 +819,33 @@ impl Render for Host {
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let port = args.next().unwrap().parse::<u16>().unwrap();
+    let first_arg = args.next().unwrap_or_default();
+    if first_arg == "--cache-stats" {
+        let settings = Settings::load();
+        let cfg = emote_cache::EmoteCacheConfig::from_settings_and_env(&settings.emote_cache);
+        let info = emote_cache::DiskEmoteCache::inspect_disk_cache(&cfg);
+        if let Ok(text) = serde_json::to_string_pretty(&info) {
+            println!("{text}");
+        }
+        return;
+    }
+    if first_arg == "--clear-cache" {
+        let settings = Settings::load();
+        let cfg = emote_cache::EmoteCacheConfig::from_settings_and_env(&settings.emote_cache);
+        match emote_cache::DiskEmoteCache::clear_native_cache(&cfg) {
+            Ok(report) => {
+                if let Ok(text) = serde_json::to_string_pretty(&report) {
+                    println!("{text}");
+                }
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    let port = first_arg.parse::<u16>().unwrap();
     let id = args.next().unwrap();
     let live = args.next().map(|flag| {
         assert_eq!(flag, "--twitch");

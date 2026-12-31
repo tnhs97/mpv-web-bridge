@@ -12,3 +12,4 @@ portable_config/watch_later/
 .zed/
 native-host/target/
 mpv-handler/mpv-host.egui.bak
+mpv-handler/mpv-host.pre-emote-cache.bak

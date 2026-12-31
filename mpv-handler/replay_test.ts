@@ -169,3 +169,95 @@ Deno.test("replay distinguishes integrity and rate-limit errors, keeps chat and 
     Date.now = now;
   }
 });
+
+Deno.test("replay prefetch surfaces upcoming tokens and native IDs in (time, time+30] without leaking future rows or fetching extra", async () => {
+  const original = globalThis.fetch;
+  let fetches = 0;
+  const longToken = "x".repeat(65);
+  globalThis.fetch = () => {
+    fetches++;
+    return Promise.resolve(
+      Response.json({
+        data: {
+          video: {
+            comments: {
+              edges: [
+                {
+                  node: {
+                    id: "m1",
+                    contentOffsetSeconds: 10,
+                    commenter: { displayName: "PastUser" },
+                    message: { fragments: [{ text: "already visible" }] },
+                  },
+                },
+                {
+                  node: {
+                    id: "m2",
+                    contentOffsetSeconds: 15,
+                    commenter: { displayName: "FutureUserA" },
+                    message: {
+                      fragments: [
+                        { text: "KEKW ", },
+                        { text: "Kappa", emote: { emoteID: "25" } },
+                        { text: " " + longToken },
+                      ],
+                    },
+                  },
+                },
+                {
+                  node: {
+                    id: "m3",
+                    contentOffsetSeconds: 25,
+                    commenter: { displayName: "FutureUserB" },
+                    message: {
+                      fragments: [
+                        { text: "KEKW Pog " },
+                        { text: "Kappa", emote: { emoteID: "25" } },
+                      ],
+                    },
+                  },
+                },
+                {
+                  node: {
+                    id: "m4",
+                    contentOffsetSeconds: 45,
+                    commenter: { displayName: "TooFarUser" },
+                    message: {
+                      fragments: [
+                        { text: "FarAway " },
+                        { text: "FarEmote", emote: { emoteID: "999" } },
+                      ],
+                    },
+                  },
+                },
+              ],
+              pageInfo: { hasNextPage: true },
+            },
+          },
+        },
+      }),
+    );
+  };
+  try {
+    const replay = new Replay(vodSource("https://www.twitch.tv/videos/555")!);
+    const state = await replay.snapshot(10);
+    assert.equal(fetches, 1);
+    // Strict invariant: future messages NEVER appear in rows.
+    assert.deepEqual(state.rows.map((r) => r.id), ["m1"]);
+    // Prefetch contains deduplicated native IDs and tokens strictly in (10, 40].
+    assert.deepEqual(state.prefetch.native, [{ id: "25", at: 15, count: 2 }]);
+    assert.deepEqual(state.prefetch.tokens, [
+      { text: "KEKW", at: 15, count: 2 },
+      { text: "Pog", at: 25, count: 1 },
+    ]);
+    // Ensure no usernames, IDs, or long tokens leaked into prefetch.
+    const serialized = JSON.stringify(state.prefetch);
+    assert.equal(serialized.includes("FutureUser"), false);
+    assert.equal(serialized.includes("m2"), false);
+    assert.equal(serialized.includes(longToken), false);
+    assert.equal(serialized.includes("FarAway"), false);
+    assert.equal(serialized.includes("999"), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
