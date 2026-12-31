@@ -1,6 +1,9 @@
 import {
   appendLogFile,
   buildTileArgs,
+  buildHostedMpvArgs,
+  buildStreamlinkArgs,
+  resolveHostScriptPath,
   createBridgeHandler,
   findOnPath,
   getTwitchChannel,
@@ -12,6 +15,7 @@ import {
   sanitizeReferer,
 } from "./mpv-bridge.ts";
 import { HlsProxy } from "./hls-proxy.ts";
+import { buildHostArgs } from "./native-host.ts";
 
 const BASE = "http://127.0.0.1:47832";
 
@@ -30,6 +34,21 @@ Deno.test("getTwitchChannel rejects all reserved paths and accepts live channels
   assertEq(getTwitchChannel("https://www.twitch.tv/videos/123456"), null);
   assertEq(getTwitchChannel("https://www.twitch.tv/Shroud"), "shroud");
   assertEq(getTwitchChannel("https://m.twitch.tv/esl_cs?referrer=raid"), "esl_cs");
+});
+
+Deno.test("Twitch split uses a separate pipe and passes Chatterino paths intact", () => {
+  const id = "yt_separate_abcdef01";
+  const exe = "C:\\Program Files\\Chatterino7\\chatterino.exe";
+  assertEq(buildHostArgs(47832, id).length, 2);
+  const args = buildHostArgs(47832, id, { twitch: { channel: "esl_cs", chatterinoExe: exe } });
+  assertEq(JSON.stringify(args), JSON.stringify(["47832", id, "--twitch", "esl_cs", exe]));
+  const root = "C:\\My Player";
+  const script = resolveHostScriptPath(root + "\\mpv-handler", root);
+  const player = buildHostedMpvArgs(123, id, script);
+  const sl = buildStreamlinkArgs(root + "\\mpv.exe", player, "https://twitch.tv/esl_cs", {isTwitchLive:true});
+  assertEq(sl[3], `--wid=123 --input-ipc-server=mpv-bridge-${id} --script=mpv-handler/host.lua`);
+  assertEq(sl[4], "--twitch-low-latency");
+  assertEq(sl.at(-1), "best");
 });
 
 Deno.test("isKickLiveUrl rejects reserved paths and accepts live channels", () => {
@@ -336,4 +355,32 @@ Deno.test("findOnPath resolves executables directly from PATH without spawning w
   );
   assertEq(found, "C:\\Program Files\\Streamlink\\bin\\streamlink.exe");
   assertEq(findOnPath(["streamlink.exe"], "C:\\Windows", () => false), null);
+});
+
+Deno.test("Native sidebar accepts only local non-browser calls or same-origin pages", async () => {
+  const handler = createBridgeHandler({
+    port: 47832, activeYtIpcIds: new Set(["yt_active"]), logLine: () => {},
+  });
+  const status = async (headers: Record<string,string>, id = "yt_active", base = BASE) =>
+    (await handler(new Request(base + "/yt/current?ipc=" + id, { headers }))).status;
+  const native = { "x-mpv-bridge": "1" };
+  assertEq(await status(native), 200);
+  assertEq(await status({ "sec-fetch-site": "same-origin" }), 200);
+  assertEq(await status({}), 404);
+  assertEq(await status(native, "unknown"), 404);
+  assertEq(await status({ ...native, origin: "https://example.com" }), 404);
+  assertEq(await status({ ...native, "sec-fetch-site": "cross-site" }), 404);
+  assertEq(await status(native, "yt_active", "http://localhost:47832"), 404);
+});
+
+Deno.test("Native replay samples require a valid clock and an established VOD for this player", async () => {
+  const handler = createBridgeHandler({
+    port: 47832, activeYtIpcIds: new Set(["yt_active"]), logLine: () => {},
+  });
+  const read = async (time: string, id = "yt_active", headers: Record<string,string> = {"x-mpv-bridge":"1"}) =>
+    (await handler(new Request(BASE + `/replay/state?ipc=${id}&vod=123&at=${time}`, {headers}))).status;
+  for (const time of ["", "NaN", "-1", "Infinity"]) assertEq(await read(time), 400);
+  assertEq(await read("0"), 409);
+  assertEq(await read("12.4", "yt_missing"), 404);
+  assertEq(await read("12.4", "yt_active", {"x-mpv-bridge":"1", origin: "https://example.com"}), 404);
 });

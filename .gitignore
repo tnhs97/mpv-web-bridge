@@ -10,3 +10,5 @@ mpv.local.conf
 portable_config/cache/
 portable_config/watch_later/
 .zed/
+native-host/target/
+mpv-handler/mpv-host.egui.bak

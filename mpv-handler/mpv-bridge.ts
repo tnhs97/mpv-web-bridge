@@ -12,6 +12,7 @@ import { PlaybackQueues, queueUrls } from "./playback.ts";
 import { companion, Replay, vodSource } from "./replay.ts";
 import { emotesFor } from "./seventv.ts";
 import { YoutubeCache } from "./youtube-cache.ts";
+import { type NativeHost, openHost } from "./native-host.ts";
 import { extractOrigin, HlsProxy } from "./hls-proxy.ts";
 
 const HOST = "127.0.0.1";
@@ -161,12 +162,10 @@ function resolveChatterino(mpvDir: string): string | null {
 }
 
 function launchChatterino(
-  mpvDir: string,
+  exe: string,
   channel: string,
   logLine: (msg: string) => void,
 ): number | null {
-  const exe = resolveChatterino(mpvDir);
-  if (!exe) return null;
   try {
     const exeDir = exe.replace(/\\[^\\]+$/, "");
     logLine(`Launching Chatterino for #${channel}: ${exe} -c ${channel}`);
@@ -324,6 +323,67 @@ function hasStreamlink(): boolean {
   return findOnPath(["streamlink.exe", "streamlink.cmd", "streamlink.bat"]) !== null;
 }
 
+export function resolveHostScriptPath(dir: string, mpvDir: string): string {
+  const normalize = (p: string) =>
+    p.replace(/\\/g, "/").replace(/(?!^)\/+/g, "/").replace(/\/+$/, "");
+  const script = normalize(dir);
+  const base = normalize(mpvDir);
+  const full = `${script}/host.lua`;
+  if (!base) return full;
+  if (script.toLowerCase() === base.toLowerCase()) return "host.lua";
+  const prefix = `${base.toLowerCase()}/`;
+  if (script.toLowerCase().startsWith(prefix)) {
+    return `${script.slice(base.length + 1)}/host.lua`;
+  }
+  return full;
+}
+
+export function buildHostedMpvArgs(
+  wid: number,
+  ipcId: string,
+  hostScriptPath: string,
+): string[] {
+  return [
+    `--wid=${wid}`,
+    // mpv supplies the Windows pipe prefix. Keep backslashes out of Streamlink shlex.
+    `--input-ipc-server=mpv-bridge-${ipcId}`,
+    `--script=${hostScriptPath}`,
+  ];
+}
+
+export function quoteStreamlinkPlayerArg(arg: string): string {
+  const escaped = arg.replaceAll("{", "{{").replaceAll("}", "}}");
+  if (escaped.length > 0 && /^[A-Za-z0-9_@%+=:,./-]+$/.test(escaped)) {
+    return escaped;
+  }
+  return `'${escaped.replaceAll("'", "'\\''")}'`;
+}
+
+export function formatStreamlinkPlayerArgs(args: string[]): string {
+  return args.map(quoteStreamlinkPlayerArg).join(" ");
+}
+
+export interface StreamlinkArgsOptions {
+  isTwitchLive?: boolean;
+  audioOnly?: boolean;
+}
+
+export function buildStreamlinkArgs(
+  mpvExe: string,
+  playerArgs: string[],
+  url: string,
+  options: StreamlinkArgsOptions = {},
+): string[] {
+  const args = ["--player", mpvExe, "--player-args", formatStreamlinkPlayerArgs(playerArgs)];
+  if (options.isTwitchLive) args.push("--twitch-low-latency");
+  args.push(url, options.audioOnly ? "audio_only,audio,best" : "best");
+  return args;
+}
+
+function makeIpcId(queueTarget: boolean): string {
+  return `yt_${queueTarget ? "" : "separate_"}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
+}
+
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -332,6 +392,7 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
 }
 
 export interface BridgeOptions {
+  nativeHostDir?: string;
   port?: number;
   mpvExe?: string;
   mpvDir?: string;
@@ -488,7 +549,8 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
 
     if (req.method === "GET" && ["/yt/current", "/replay/state", "/replay/emotes"].includes(pathname)) {
       const id = reqUrl.searchParams.get("ipc") || "";
-      if (reqUrl.origin !== localBase || req.headers.get("sec-fetch-site") !== "same-origin" || !activeYtIpcIds.has(id)) {
+      const native = !req.headers.has("origin") && !req.headers.has("sec-fetch-site") && req.headers.get("x-mpv-bridge") === "1";
+      if (reqUrl.origin !== localBase || (!native && req.headers.get("sec-fetch-site") !== "same-origin") || !activeYtIpcIds.has(id)) {
         return jsonResponse({ ok: false }, 404);
       }
       if (pathname === "/replay/emotes") {
@@ -501,13 +563,29 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         const path = await queues.currentPath(id).catch(() => "");
         return jsonResponse({ ...companion(path), following: Boolean(path) });
       }
+      // Only the native host has an event-driven clock. Bind each timestamp
+      // to a VOD identified earlier through this player's own pipe.
+      if (native && reqUrl.searchParams.has("at")) {
+        const time = Number(reqUrl.searchParams.get("at"));
+        const replay = replays.get(id);
+        if (!Number.isFinite(time) || time < 0 || !reqUrl.searchParams.get("at")) {
+          return jsonResponse({}, 400);
+        }
+        if (!replay || replay.vod.id !== reqUrl.searchParams.get("vod")) {
+          return jsonResponse({}, 409);
+        }
+        return jsonResponse(await replay.snapshot(time));
+      }
       const clock = await queues.clock(id).catch(() => null);
       if (!clock) return jsonResponse({}, 503);
       const { videoId, vod } = companion(clock.path);
-      if (!vod) return jsonResponse({ videoId });
+      if (!vod) {
+        replays.delete(id);
+        return jsonResponse({ videoId });
+      }
       let replay = replays.get(id);
       if (!replay || replay.vod.id !== vod.id) {
-        replay = new Replay(vod);
+        replay = new Replay(vod, logLine);
         replays.set(id, replay);
       }
       return jsonResponse(await replay.snapshot(clock.time));
@@ -588,6 +666,8 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
       const unlockLaunch = () => {
         if (launchKey && launching.get(launchKey) === launch) launching.delete(launchKey);
       };
+      let activeHost: NativeHost | null = null;
+      let cacheToken: string | undefined;
       try {
         const twitchChannel = getTwitchChannel(url);
         const isTwitchLive = twitchChannel !== null;
@@ -622,26 +702,43 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
         launching.set(launchKey, launch);
         const launchCooldownMs = ytVideoId ? 12000 : 6000;
         const youtubeArgs: string[] = [];
-        const env = ytVideoId ? youtube.launch(ytVideoId, items?.[0] ?? url, youtubeArgs, audioOnly ? "bestaudio/best" : undefined) : undefined;
-
-        const chatLaunchUtcMs = twitchChannel ? Date.now() : 0;
-        const chatPid = twitchChannel ? launchChatterino(mpvDir, twitchChannel, logLine) : null;
+        const chatterinoExe = twitchChannel ? resolveChatterino(mpvDir) : null;
+        const liveIpcId = twitchChannel && twitchChannel.length <= 25 && chatterinoExe && !audioOnly ? makeIpcId(false) : null;
+        const liveHost = liveIpcId && twitchChannel && chatterinoExe
+          ? await openHost(scriptDir, port, liveIpcId, logLine, {
+            twitch: { channel: twitchChannel, chatterinoExe },
+          })
+          : null;
+        activeHost = liveHost;
+        const chatLaunchUtcMs = twitchChannel && chatterinoExe && !liveHost ? Date.now() : 0;
+        const chatPid = twitchChannel && chatterinoExe && !liveHost
+          ? launchChatterino(chatterinoExe, twitchChannel, logLine)
+          : null;
         // Keep the existing pipe prefix so the launcher can reconnect across upgrades.
         const queueTarget = batch || (action !== "new" && Boolean(queueUrls([url])));
+        const env = ytVideoId || queueTarget
+          ? youtube.launch(ytVideoId, items?.[0] ?? url, youtubeArgs, audioOnly ? "bestaudio/best" : undefined, queueTarget)
+          : undefined;
+        cacheToken = env?.MPV_YT_TICKET;
         const replayPanel = (items ?? [url]).some(vodSource);
-        const ytIpcId = ytVideoId || queueTarget || replayPanel
-          ? `yt_${queueTarget ? "" : "separate_"}${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}` : null;
-        const sidePanelLaunched = chatPid !== null || Boolean(ytVideoId || replayPanel);
+        const ytIpcId = ytVideoId || queueTarget || replayPanel ? makeIpcId(queueTarget) : null;
+        const sidePanelLaunched = Boolean(liveHost) || chatPid !== null || Boolean(ytVideoId || replayPanel);
         const playerBaseArgs = sidePanelLaunched
           ? ["--ontop", "--script-opts=bring-to-front=yes", "--auto-window-resize=no"]
           : ["--ontop", "--script-opts=bring-to-front=yes"];
+        const hostScript = resolveHostScriptPath(scriptDir, mpvDir);
 
         if ((isTwitchLive || isKickLive) && hasStreamlink()) {
-          const slArgs = ["--player", mpvExe, "--player-args", playerBaseArgs.join(" ")];
-          if (isTwitchLive) slArgs.push("--twitch-low-latency");
-          if (audioOnly) slArgs[3] += " --vid=no";
-          slArgs.push(url, audioOnly ? "audio_only,audio,best" : "best");
-          logLine(`Launching streamlink for ${url}`);
+          const slPlayerArgs = [...playerBaseArgs];
+          if (audioOnly) slPlayerArgs.push("--vid=no");
+          if (liveHost && liveIpcId) {
+            slPlayerArgs.push(...buildHostedMpvArgs(liveHost.wid, liveIpcId, hostScript));
+          }
+          const slArgs = buildStreamlinkArgs(mpvExe, slPlayerArgs, url, {
+            isTwitchLive,
+            audioOnly,
+          });
+          logLine(`Launching streamlink for ${url}${liveHost ? ` (hosted ${liveIpcId})` : ""}`);
           const streamlinkLaunchUtcMs = Date.now();
           const child = new Deno.Command("streamlink", {
             args: slArgs,
@@ -650,10 +747,12 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
             stderr: "null",
           }).spawn();
           const timer = setTimeout(unlockLaunch, launchCooldownMs);
-          child.status.then(() => {
+          const onExit = () => {
             clearTimeout(timer);
             unlockLaunch();
-          });
+            liveHost?.close();
+          };
+          child.status.then(onExit, onExit);
           child.unref();
           if (chatPid !== null) {
             tileSideBySide(
@@ -667,15 +766,24 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
               logLine,
             );
           }
-          return jsonResponse({ ok: true, launcher: "streamlink", chat: chatPid !== null });
+          return jsonResponse({
+            ok: true,
+            launcher: "streamlink",
+            chat: Boolean(liveHost) || chatPid !== null,
+          });
         }
 
         const proxiedUrl = ytVideoId || items ? null : await hlsProxy.maybeCreateDisguisedHlsProxy(url, referer, ua);
         const targetUrl = proxiedUrl || url;
 
         const args: string[] = [...playerBaseArgs, ...youtubeArgs];
-        if (ytIpcId) {
-          args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${ytIpcId}`);
+        const directIpcId = ytIpcId ?? (liveHost ? liveIpcId : null);
+        const panelHost = ytIpcId && (ytVideoId || replayPanel || items?.some(extractYouTubeVideoId)) && !audioOnly
+          ? await openHost(options.nativeHostDir ?? scriptDir, port, ytIpcId, logLine) : null;
+        const host = liveHost ?? panelHost;
+        activeHost = host;
+        if (directIpcId && !host) {
+          args.push(`--input-ipc-server=\\\\.\\pipe\\mpv-bridge-${directIpcId}`);
         }
         if (!proxiedUrl) {
           if (referer) {
@@ -698,6 +806,11 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           args.push("--", ...(items ?? [targetUrl]));
         }
 
+        // Hold the last frame for reading. Intermediate queue entries still advance.
+        if (panelHost || ytVideoId || replayPanel) args.unshift("--keep-open=yes");
+        if (host && directIpcId) {
+          args.unshift(...buildHostedMpvArgs(host.wid, directIpcId, hostScript));
+        }
         logLine(`Launching mpv: ${mpvExe} ${args.join(" ")}`);
         const child = new Deno.Command(mpvExe, {
           args,
@@ -707,20 +820,27 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           stderr: "null",
         }).spawn();
         const mpvPid = child.pid;
-        const ytWinPid = (ytVideoId || replayPanel) && ytIpcId
+        const ytWinPid = !panelHost && (ytVideoId || replayPanel) && ytIpcId
           ? launchPanel(localBase, ytVideoId, ytIpcId, logLine) : null;
         if (ytIpcId) {
           activeYtIpcIds.add(ytIpcId);
           queues.add(ytIpcId, queueTarget);
-          players.set(ytIpcId, {pid:mpvPid, panel:ytWinPid !== null});
+          if (env?.MPV_YT_QUEUE) {
+            const token = env.MPV_YT_TICKET;
+            queues.watch(ytIpcId, next => youtube.predict(token, next));
+          }
+          players.set(ytIpcId, {pid:mpvPid, panel:Boolean(panelHost) || ytWinPid !== null});
           if (items && items.length > 1) queued.add(ytIpcId);
         }
         const timer = setTimeout(unlockLaunch, launchCooldownMs);
-        child.status.then(() => {
+        const onExit = () => {
           clearTimeout(timer);
           unlockLaunch();
           if (ytIpcId) forgetPlayer(ytIpcId);
-        });
+          if (cacheToken) youtube.forget(cacheToken);
+          liveHost?.close();
+        };
+        child.status.then(onExit, onExit);
         child.unref();
         if (chatPid !== null) {
           tileSideBySide(
@@ -747,11 +867,13 @@ export function createBridgeHandler(options: BridgeOptions = {}) {
           ok: true,
           launcher: proxiedUrl ? "mpv-hls-proxy" : "mpv",
           mpv: mpvExe,
-          chat: chatPid !== null,
-          comments: ytWinPid !== null && Boolean(ytVideoId),
-          replay: ytWinPid !== null && !ytVideoId,
+          chat: Boolean(liveHost) || chatPid !== null,
+          comments: (Boolean(panelHost) || ytWinPid !== null) && Boolean(ytVideoId),
+          replay: (Boolean(panelHost) || ytWinPid !== null) && !ytVideoId,
         });
       } catch (err) {
+        if (cacheToken) youtube.forget(cacheToken);
+        activeHost?.close();
         unlockLaunch();
         logLine(`Launch failed: ${String(err)}`);
         return jsonResponse({ ok: false, error: String(err) }, 500);
