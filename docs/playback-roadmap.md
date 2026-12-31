@@ -1,6 +1,6 @@
 # What to build next for my own viewing
 
-30 December 2026 · Windows · Bridge and userscript 2.9.3 (updated 1 January 2027)
+1 January 2027 · Windows · Bridge and userscript 2.9.3 (unreleased)
 
 **Next, show the videos I selected.** Let me check titles and order before sending them to mpv.
 
@@ -12,7 +12,15 @@ Give the most weight to what I do every day, how long I wait and how often I hav
 
 This order assumes I use the YouTube queue and comments often, based on the recent work. If a site I actually watch stops playing, fix that first. An unusual failure in a test alone can wait. Keep a few basic promises even for personal use. Don't lose my place, control the wrong player or expose private stream links.
 
+## Stabilization completed locally
+
+The eviction test now writes its fixtures synchronously before running one cleanup pass. Normal cache writes still schedule background cleanup. The test passed 100 consecutive runs and the full 33-test Rust suite passed 10 consecutive runs. Windows CI now tests the host, builds the locked release and checks background support without launching the UI.
+
+The installed host matched the release build. A synthetic video played with focus disabled and always-on-top off. The YouTube wheel run reached playback, then skipped when CUA Driver refused background scrolling. The old egui backup also failed the capability check, as expected. Neither run produced new timing data.
+
 ## Already in the local build
+
+The performance figures and viewing checks below come from earlier builds.
 
 The next queued YouTube item is prepared during the last 30 seconds. The native sidebar now follows mpv events. [Real-video measurements](queue-benchmark.md) show a median transition gap of 374 ms and no repeated state requests during an eight-second VOD pause.
 
@@ -20,7 +28,9 @@ Native chat now reuses parsed messages and YouTube comments remeasure edited thr
 
 The subsequent [CUA Driver wheel tests](scroll-benchmark.md) confirmed 180 points per notch and redraws close to the refresh intervals of both monitors.
 
-The native host has been migrated from egui/eframe to a consolidated GPUI 0.3.0 implementation in [`native-host/`](../native-host/Cargo.toml) (Rust `1.101.0`), installed at `mpv-handler\mpv-host.exe` with the previous egui binary retained at `mpv-handler\mpv-host.egui.bak` for rollback. Setting `inactive_frame_interval: None` and using per-monitor DXGI `WaitForVBlank` pacing achieved **6.84–6.92 ms** on 144 Hz landscape and **16.58–16.59 ms** on 60 Hz portrait while cutting private memory by **53–61%** (`82–109 MiB` vs. `211–233 MiB`) and Twitch 60 Hz CPU by **5.8×** (`51.35% → 8.85%`). Verified on both physical monitors across YouTube comments (circular avatars, loading skeleton), Twitch VOD replay (8 animated 7TV emotes), Kick VOD replay (`xqc`), mixed Twitch→YouTube queue switching, and live Twitch embedded Chatterino (`eslcs`). See [GPUI comparison and measurements](gpui-benchmark.md).
+The [GPUI host](../native-host/Cargo.toml) replaced egui. Earlier [measurements](gpui-benchmark.md) showed 82–109 MiB of private memory and median update intervals near 6.9 ms on the 144 Hz display and 16.6 ms on the 60 Hz display. These intervals measure application updates.
+
+Replay keeps up to 64 MiB of decoded emotes, saves images and 7TV catalogs across sessions, and can read Chatterino images without changing them. In [earlier Twitch tests](emote-cache-benchmark.md), the first warm emote appeared in 27 ms on landscape and 18 ms on portrait. Prefetching increased cold downloads and warm memory use.
 
 The host shows a loading ring until mpv starts playback. The sidebar uses placeholder rows until comments or chat arrive. The header has a clock for message times or an external link for YouTube.
 
@@ -98,6 +108,13 @@ If I watch a tutorial to 18:42 in mpv and switch back to the original tab, **Go 
 | A launch fails and leaves the browser paused | Offer **Resume here** for the exact video the script paused. The toast already distinguishes duplicates and appends. Make the button agree with it. Only show **Playing** after confirmation from mpv. Don't start a second audio source automatically. |
 | An embedded site keeps sending a preview or the wrong quality | Fix the playlist ranking first. If it still guesses wrong, add **Other sources** with host and type, clear old choices on server switches and hide signed URLs. |
 | I regularly switch from watching to listening | Try one shortcut that switches between audio only and the previous picture quality at the same position. Keep it only if it's easier than the existing audio-only shortcut. |
+
+### Chat reading and verification
+
+- Search loaded comments and replay messages with Ctrl+F. Jump between matches and highlight keywords.
+- Open links and copy messages that mix emotes with text.
+- Verify BlinkTranslate in a real thread. Check cache cleanup with two players over a longer session and compare cold downloads with prefetch on and off.
+- Repeat the [wheel test](scroll-benchmark.md) on both displays when background delivery is available. Skip it if the driver cannot target the window.
 
 ### Do YouTube comments need avatars?
 

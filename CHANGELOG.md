@@ -1,16 +1,19 @@
 # Changelog
 
+## 2.9.3 (unreleased)
+
+- Cache replay emotes in memory and on disk, reuse Chatterino images read-only, and refresh saved 7TV catalogs in the background. Prefetch upcoming messages and cancel obsolete work after seeking. See the [earlier measurements and cold-start trade-offs](docs/emote-cache-benchmark.md).
+- Inspect or clear cached emotes and catalogs with `tools/emote-cache.ps1`. Limit catalog pruning to bridge filenames. The eviction test now controls when cleanup runs.
+- Keep benchmark windows behind other apps from startup. Skip incompatible hosts and unavailable background scrolling. Normal playback retains its focus behavior.
+- Test the Windows native host in CI, build the locked release and check its background launch support.
+- Reuse parsed replay messages and remeasure edited YouTube threads individually. [Earlier rendering results](docs/render-benchmark.md).
 - Replace the egui/eframe native host with a consolidated GPUI 0.3.0 implementation (`native-host/`, Rust `1.101.0`), preserving the `mpv-handler\mpv-host.exe` launch contract and keeping `mpv-handler\mpv-host.egui.bak` for rollback.
 - Add per-monitor refresh pacing (`VBlankPacer` via DXGI `WaitForVBlank` + timer fallback) and disable GPUI's default 30 FPS inactive-window throttle (`inactive_frame_interval: None`).
 - Add Chatterino-inspired `#191919` replay styling, circular YouTube avatars, spacer-virtualized variable-height lists, drag/double/triple-click text selection with `Ctrl+C`, clickable timestamp seek toasts, and persisted per-panel sidebar zoom (`70–200%`, 10% steps).
 - Prepare the next queued YouTube video in the final 30 seconds. Follow playlist edits and keep normal yt-dlp fallback.
 - Drive the native sidebar from mpv playback events. Stop repeated YouTube lookups and paused VOD clock requests. Keep paused seeks synchronized.
 
-## 2.9.3 (unreleased)
-
 - Increase native sidebar wheel travel from 76 to 180 points, blend repeated turns into a single 140 ms animation and enable VSync. [Two-monitor tests](docs/scroll-benchmark.md).
-
-- Reuse parsed Twitch and Kick messages, simplify YouTube comment headers and limit layout updates to edited threads. [Real-video scrolling results](docs/render-benchmark.md).
 
 - Embed Chatterino live Twitch chat alongside mpv, or below it in portrait windows. Keep standalone chat as a fallback.
 

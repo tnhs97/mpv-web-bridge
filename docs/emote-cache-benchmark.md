@@ -96,8 +96,9 @@ The emote caching and loading subsystem is split across Rust (`native-host/`) an
 - **I (CDN Unavailable via `HTTPS_PROXY=http://127.0.0.1:1`)**: `38` disk hits, `0` network downloads, `1,876,635 B` avoided, `64 ms` all visible ready, 0 placeholders in screenshot.
 - **J (Extended 45s Animated Playback)**: `29,685` RAM hits, `238` disk hits, `10,653,865 B` avoided, Private MiB plateaued at `145.52 MiB` (max `145.77 MiB`), disk `60` entries (`2.97 MB`), `0` corruptions.
 
-### Automated Tests
-33 Rust unit tests (`cargo +1.101.0 test`, including real Chatterino7 static + animated AVIF decode verification), 53 Deno tests (`deno task test`), `cargo fmt --check`, `cargo clippy`, `deno task check`, `deno task lint` all pass with zero warnings on release build.
+### Original test coverage
+
+The original report covered 33 Rust tests and 53 Deno tests. Real Chatterino7 AVIF checks depend on locally available cache entries. See the [roadmap](playback-roadmap.md) for subsequent stabilization checks.
 
 ### Remaining Limitations
 - Chatterino7 entries cached only at `1x.avif` (lower resolution than `2x.webp`) are intentionally not downgraded from `2x`, falling back once to our native `2x.webp` cache to preserve HiDPI/zoom crispness (`2x.avif`, `4x.avif`, and `3x.avif` reuse directly).
