@@ -1,0 +1,10 @@
+build,panel,run,matched,samples,median_panel_us,p95_panel_us,median_interval_ms,p95_interval_ms,rows_min,rows_max,scroll_span_pt,width_pt,height_pt
+before,youtube,1,True,1184,135.7,393.4,6.565,7.162,20,20,743.21,364,1345
+before,youtube,2,True,1182,133.5,377.2,6.567,7.384,20,20,741.48,364,1345
+after,youtube,1,True,1180,111.7,388.5,6.573,7.462,20,20,742.05,364,1345
+after,youtube,2,True,1189,102.4,358.0,6.564,7.245,20,20,744.42,364,1345
+before,twitch,1,True,1345,178.1,336.2,6.506,6.877,31,50,425.01,364,1345
+before,twitch,2,True,1342,171.6,300.8,6.496,6.803,31,50,425.01,364,1345
+after,twitch,1,False,1307,68.2,140.5,6.486,6.824,31,50,185.0,364,1345
+after,twitch,2,True,1353,114.3,246.3,6.497,6.883,31,50,425.0,364,1345
+after,twitch,3,True,1346,115.1,226.9,6.509,6.882,31,50,425.0,364,1345

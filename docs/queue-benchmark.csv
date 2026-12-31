@@ -1,0 +1,12 @@
+run,launch_to_first_playback_ms,first_gap_ms,second_gap_ms,claim_200,state_requests,state_503,paused_state_requests,paused_seek_to_state_ms
+before1,8513,6445,6276,1,51,25,,
+before2,5803,6089,6286,1,49,23,,
+before3,6356,6208,7131,1,50,24,,
+after1,5794,368,506,3,3,0,,
+after2,5549,400,379,3,3,0,,
+after3,5757,317,358,3,3,0,,
+before-vod,4473,,,0,36,5,13,747
+after-vod,4213,,,0,18,0,0,242
+reorder,5616,367,367,3,3,0,,
+mixed,4548,465,389,2,38,0,,
+append,5605,309,409,3,3,0,,
